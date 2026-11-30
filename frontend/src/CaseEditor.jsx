@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, FileCheck2, FileText, Files, Scale, Sparkles, Trash2 } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
-import { letterClipboardHtml } from './letter-format.mjs';
+import { letterClipboardHtml, letterRecipient } from './letter-format.mjs';
 
 const tabs = [[Files, 'Ficha del expediente'], [Scale, 'Dictamen'], [FileCheck2, 'Respuesta Word']];
-const letterFields = new Set(['subject', 'signer', 'capacity', 'contact', 'body', 'attachments']);
+const letterFields = new Set(['letterOffice', 'subject', 'signer', 'capacity', 'contact', 'body', 'attachments']);
 const editableFields = [...letterFields, 'responded', 'filed', 'radicado', 'outcome', 'reviewed'];
 
 function Label({title, hint, children}) {
@@ -121,7 +121,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       setShowProposal(true);
       setNotice('Nueva propuesta disponible. Tu escrito actual no se modificó.');
     } catch (failure) { setError(failure.message); }
-    finally { setProgress(''); }
+    finally { setProgress(''); setWordConsent(false); }
   }
   function applyProposal() {
     assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) });
@@ -206,9 +206,9 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       </>}
     </>}
     {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la respuesta formal, no el dictamen interno.">
-      <div className="subtle-box instruction"><CircleAlert size={18}/><span>Revisa hechos, citas, anexos y canal de presentación. La aplicación no envía correos ni radica documentos.</span></div>
+      <div className="subtle-box instruction"><CircleAlert size={18}/><span>Antes de firmar, coteja la dependencia destinataria con el acto y revisa los hechos, las citas, los anexos y el canal de radicación. La aplicación no presenta el escrito.</span></div>
       {analysis ? <div className="word-proposal stack">
-        <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar el dictamen y la propuesta anterior con el proveedor de IA.</label>
+        <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar los PDF del expediente, el dictamen y la propuesta anterior con el proveedor de IA.</label>
         <div className="action-row">
           <button type="button" className="button outline" disabled={locked || !wordConsent} onClick={generateWord}><Sparkles size={16}/> Generar nueva Respuesta Word</button>
           {!showProposal && <button type="button" className="button outline" disabled={locked || matchesProposal} onClick={() => setShowProposal(true)}>Ver propuesta disponible</button>}
@@ -216,14 +216,16 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
         {showProposal && <div className="stack">
           <p><strong>Propuesta · {analysis.subject}</strong></p>
           <p className="prose proposal-preview" tabIndex={0}>{analysis.letter}</p>
-          <p className="muted small">Si aplicas la propuesta, se reemplazarán el asunto y el cuerpo, no la firma ni los anexos.</p>
+          <p className="muted small">Al aplicar la propuesta, solo se reemplazan el asunto y el cuerpo. El destinatario, la firma y los anexos se conservan.</p>
           <div className="action-row">
             <button type="button" className="button primary" disabled={locked || matchesProposal} onClick={applyProposal}>Aplicar propuesta</button>
             <button type="button" className="button outline" disabled={locked} onClick={() => setShowProposal(false)}>Cerrar vista previa</button>
           </div>
         </div>}
       </div> : <p className="muted small">Genera el análisis desde Dictamen para crear propuestas de respuesta.</p>}
-      <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Dependencia destinataria" value={record.office}/></dl>
+      <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Destinatario en Word" value={letterRecipient(record)}/></dl>
+      {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
+        placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
       {field('subject', 'Asunto', { maxLength: 250 })}
       <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
       <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>

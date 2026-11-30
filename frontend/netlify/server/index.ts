@@ -6,7 +6,7 @@ import { db } from '../../db/index.js';
 import { cases } from '../../db/schema.js';
 import { analyze, generateAlternateLetter } from './analysis.mjs';
 import { makeLetter } from './letter.mjs';
-import { deadlines, defaultRecord, populateCase, recordUpdate } from './rules.mjs';
+import { deadlines, defaultRecord, letterReviewIssue, populateCase, recordUpdate } from './rules.mjs';
 
 export const config: Config = { path: '/api/*' };
 
@@ -46,6 +46,7 @@ async function bounded(req: Request, limit: number) {
 
 function detail(row: typeof cases.$inferSelect) {
   const record = { ...defaultRecord, ...row.record };
+  if (record.reviewed && letterReviewIssue(row.client, record)) record.reviewed = false;
   return { id: row.id, client: row.client, version: row.version, files: row.files.map(({name}) => name), record, analysis: row.analysis, deadlines: deadlines(record), updatedAt: row.updatedAt };
 }
 
@@ -101,7 +102,7 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
   return new Response(new ReadableStream({
     async start(controller) {
       const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
-      send({ progress: alternate ? 'Preparando una nueva respuesta…' : 'Cargando los PDF del expediente…' });
+      send({ progress: 'Cargando los PDF del expediente…' });
       const heartbeat = setInterval(() => send({}), 8000);
       let facts: Parameters<typeof populateCase>[2] | undefined;
       async function persist(extracted: Parameters<typeof populateCase>[2], analysis: Awaited<ReturnType<typeof analyze>> | null, warning?: string) {
@@ -112,20 +113,20 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
         else send({ result: { ...detail(updated), analysisWarning: warning } });
       }
       try {
-        if (alternate) {
-          const proposal = await generateAlternateLetter(row.analysis, (progress) => send({ progress }));
-          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
-            .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
-          if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
-          else send({ result: detail(updated) });
-          return;
-        }
         const store = pdfStore();
         const files = await Promise.all(row.files.map(async ({key, name}) => {
           const bytes = await store.get(key, { type: 'arrayBuffer' });
           if (!bytes) throw new Error('DOCUMENTO_NO_DISPONIBLE');
           return { name, bytes };
         }));
+        if (alternate) {
+          const proposal = await generateAlternateLetter(row.analysis, files, (progress) => send({ progress }));
+          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
+            .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
+          if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
+          else send({ result: detail(updated) });
+          return;
+        }
         const analysis = await analyze(files, (progress) => send({ progress }), (extracted) => { facts = extracted; });
         facts = undefined;
         await persist(analysis.facts, analysis);
@@ -139,7 +140,7 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
         const message = alternate
           ? error instanceof Error && error.message === 'PROPUESTA_REPETIDA'
             ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
-            : 'No se pudo generar una nueva propuesta con las fuentes del dictamen. El escrito actual no cambió.'
+            : 'No se pudo generar una nueva propuesta con los PDF y las fuentes del dictamen. El escrito actual no cambió.'
           : error instanceof Error && Object.hasOwn(messages, error.message) ? messages[error.message] : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
         if (facts && !row.analysis) {
           try { await persist(facts, null, `Se guardaron los datos del PDF. ${message}`); }
@@ -194,7 +195,10 @@ export default async function handler(req: Request) {
       if (!input.success) throw new ApiError(400, input.error.issues[0]?.message ?? 'Revisa los datos del expediente.');
       const { record: manual, version } = input.data;
       const record = { ...defaultRecord, ...row.record, ...manual };
-      if (record.reviewed && (!row.client || !record.act || !record.office)) throw new ApiError(400, 'El PDF debe identificar al cliente, el número del acto y la dependencia antes de aprobar el escrito.');
+      if (record.reviewed) {
+        const issue = letterReviewIssue(row.client, record);
+        if (issue) throw new ApiError(400, issue);
+      }
       const [updated] = await db.update(cases).set({ record, version: version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
         .where(and(eq(cases.id, id), eq(cases.version, version))).returning();
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
@@ -206,7 +210,7 @@ export default async function handler(req: Request) {
       const data = await bounded(req, 1024);
       let input;
       try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
-      if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
+      if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento de los PDF y del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
       if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
       return analysisStream(row, alternate);
     }
@@ -219,8 +223,9 @@ export default async function handler(req: Request) {
     if (action === 'word' && !fileIndex && req.method === 'GET') {
       const record = { ...defaultRecord, ...row.record };
       if (!record.body.trim()) throw new ApiError(409, 'Guarda el cuerpo del escrito antes de descargarlo.');
-      const document = await makeLetter(row.client, record);
-      const filename = record.reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
+      const reviewed = record.reviewed && !letterReviewIssue(row.client, record);
+      const document = await makeLetter(row.client, { ...record, reviewed });
+      const filename = reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
       return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
     }
     return json({ error: 'Ruta no encontrada.' }, 404);
