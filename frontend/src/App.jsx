@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, FileCheck2, FileText, FolderClosed, Globe, LayoutDashboard, Plus, Scale, Search, UploadCloud, Users, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, FileCheck2, FileText, FolderClosed, Globe, LayoutDashboard, Plus, Scale, Search, Trash2, UploadCloud, Users, X } from 'lucide-react';
 import { CaseEditor } from './CaseEditor.jsx';
 import { api } from './api.js';
 
@@ -62,6 +62,32 @@ function Status({item}) {
   return <span className={`status ${variant}`}><i/>{label}</span>;
 }
 
+function DeleteCase({entry, dirty, close, deleted}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function remove(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/api/cases/${entry.id}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: entry.version }),
+      });
+      deleted();
+    } catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  }
+  return <Modal title="¿Eliminar expediente?" close={() => { if (!busy) close(); }}>
+    <p className="muted"><strong>{entry.client || 'Cliente por identificar'}{entry.record.act ? ` · ${entry.record.act}` : ''}</strong></p>
+    <p className="muted">Se eliminarán la ficha, los documentos asociados, el dictamen y el escrito de este expediente. Esta acción no se puede deshacer.</p>
+    {dirty && <p className="unsaved">También se perderán los cambios sin guardar.</p>}
+    <form className="stack" onSubmit={remove}>
+      {error && <p className="alert" role="alert">{error}</p>}
+      <div className="action-row"><button type="button" className="button outline" disabled={busy} onClick={close}>Cancelar</button><button type="submit" className="button danger" disabled={busy}><Trash2 size={17}/> {busy ? 'Eliminando…' : 'Eliminar definitivamente'}</button></div>
+    </form>
+  </Modal>;
+}
+
 export default function App() {
   const [page, setPage] = useState('Resumen');
   const [modal, setModal] = useState('');
@@ -74,6 +100,8 @@ export default function App() {
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState('');
   const [reload, setReload] = useState(0);
+  const [deletion, setDeletion] = useState(null);
+  const [registryNotice, setRegistryNotice] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -91,15 +119,19 @@ export default function App() {
   function create() { setModal('new'); }
   function navigate(label) {
     if (label === 'Fuentes normativas') { setModal('sources'); return; }
-    setSelected(null); setPage(label); setSearch(''); setOffset(0); setOpenError('');
+    setSelected(null); setPage(label); setSearch(''); setOffset(0); setOpenError(''); setRegistryNotice('');
   }
   async function openCase(id) {
-    setOpening(id); setOpenError('');
+    setOpening(id); setOpenError(''); setRegistryNotice('');
     try { setSelected(await api(`/api/cases/${id}`)); setPage('Expedientes'); }
     catch (failure) { setOpenError(failure.message); }
     finally { setOpening(''); }
   }
   function updated(record) { setSelected((current) => current?.id === record.id ? record : current); setReload((value) => value + 1); }
+  function deleted() {
+    setDeletion(null); setSelected(null); setOffset(0); setList(null); setReload((value) => value + 1);
+    setRegistryNotice('Expediente eliminado.');
+  }
 
   return <div className="shell">
     <aside className="sidebar">
@@ -117,7 +149,8 @@ export default function App() {
       </header>
       <div className="content">
         {openError && <div className="alert" role="alert">{openError}</div>}
-        {selected ? <CaseEditor key={selected.id} entry={selected} updated={updated} back={() => { setSelected(null); setReload((value) => value + 1); }}/> : <>
+        {registryNotice && !selected && <p className="notice" role="status">{registryNotice}</p>}
+        {selected ? <CaseEditor key={selected.id} entry={selected} updated={updated} back={() => { setSelected(null); setReload((value) => value + 1); }} confirmDelete={(dirty) => setDeletion({ entry: selected, dirty })}/> : <>
           <div className="page-head">
             <div><div className="eyebrow"><i/> GESTIÓN ADUANERA · COLOMBIA</div><h1>{page === 'Resumen' ? 'Panel de control' : 'Expedientes'}</h1><p>{page === 'Resumen' ? 'Gestiona actos, plazos y respuestas a la DIAN en un solo lugar.' : 'Consulta los actos registrados y encuentra su historial por cliente.'}</p></div>
             <button className="button primary" onClick={create}><Plus size={19}/> Nuevo expediente</button>
@@ -142,6 +175,7 @@ export default function App() {
         </>}
       </div>
     </main>
+    {deletion && <DeleteCase {...deletion} close={() => setDeletion(null)} deleted={deleted}/>}
     {modal === 'new' && <Intake close={() => setModal('')} created={(entry) => { setModal(''); setPage('Expedientes'); setSelected({ ...entry, analyzeOnOpen: true }); setReload((value) => value + 1); }}/>}
     {modal === 'sources' && <Modal title="Fuentes normativas" close={() => setModal('')}><p className="muted">El análisis consulta el Normograma DIAN. Contrasta las citas y la vigencia aplicable al caso antes de firmar.</p><div className="source-list">{references.map(([title, summary, url]) => <a key={url} href={url} target="_blank" rel="noreferrer"><BookOpen size={19}/><span><strong>{title}</strong><small>{summary}</small></span><ArrowUpRight size={17}/></a>)}</div></Modal>}
     {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la hoja de ruta.</strong> Comprueba hechos, fuentes y fechas de cómputo.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><FileCheck2 size={18}/><span><strong>Deja constancia.</strong> Registra la respuesta, el radicado y la resolución del caso.</span></li></ol></Modal>}

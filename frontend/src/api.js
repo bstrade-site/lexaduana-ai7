@@ -16,11 +16,11 @@ export async function api(path, options = {}) {
   return response.json();
 }
 
-export async function readAnalysis(id, update) {
-  const response = await request(`/api/cases/${id}/analysis`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmProcessing: true }),
-  }, 'No se pudo iniciar el análisis.');
-  if (!response.body || !response.headers.get('content-type')?.startsWith('application/x-ndjson')) throw new Error('El servicio de análisis no está disponible.');
+export async function readAnalysis(id, update, action = 'analysis', version) {
+  const response = await request(`/api/cases/${id}/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmProcessing: true, version }),
+  }, 'No se pudo iniciar la solicitud.');
+  if (!response.body || !response.headers.get('content-type')?.startsWith('application/x-ndjson')) throw new Error('El servicio de generación no está disponible.');
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   try {

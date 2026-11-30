@@ -4,7 +4,7 @@ Espacio público de gestión aduanera. Los expedientes y sus revisiones se guard
 
 ## Acceso al espacio de trabajo
 
-La aplicación no tiene inicio de sesión propio. Si el despliegue está protegido por Netlify, primero se necesita acceso al sitio; el panel conserva esa sesión en las solicitudes a la API. En un despliegue público, cualquier visitante puede consultar y editar expedientes existentes, crear otros, descargar los PDF y ejecutar análisis. Las modificaciones se registran como anónimas. No uses un despliegue público para documentos confidenciales ni datos personales que no deban hacerse públicos.
+La aplicación no tiene inicio de sesión propio. Si el despliegue está protegido por Netlify, primero se necesita acceso al sitio; el panel conserva esa sesión en las solicitudes a la API. En un despliegue público, cualquier visitante puede consultar, editar o eliminar expedientes existentes, crear otros, descargar los PDF y ejecutar análisis. Las operaciones no se atribuyen a usuarios identificados. No uses un despliegue público para expedientes que necesiten confidencialidad o control de acceso.
 
 ## API
 
@@ -17,8 +17,10 @@ La aplicación no exige autenticación propia para las rutas de expedientes. La 
 | `GET /api/cases/:id` | Devuelve la ficha, el análisis disponible, la versión y los vencimientos calculados. |
 | `POST /api/cases/:id/analysis` | Recibe `{"confirmProcessing":true}`. Actualiza la ficha con los PDF archivados y genera el dictamen y su hoja de ruta. Devuelve JSON por líneas: eventos `progress`, objetos `{}` de mantenimiento y un evento final `result` o `error`. Si solo se pudo llenar la ficha, `result` incluye `analysisWarning`. Un HTTP `200` no sustituye la comprobación del evento final. |
 | `PATCH /api/cases/:id` | Guarda `version` y los campos manuales de `record`: `responded`, `filed`, `radicado`, `outcome`, `subject`, `signer`, `capacity`, `contact`, `body`, `attachments` y `reviewed`. Si la versión cambió, responde `409`. |
+| `DELETE /api/cases/:id` | Recibe `{"version":…}` y elimina el expediente y sus PDF. Si la versión cambió o el expediente ya no existe, responde `409`. Los despliegues no productivos no eliminan los archivos compartidos heredados de producción. |
 | `GET /api/cases/:id/pdf/:index` | Descarga el PDF según su índice desde cero. |
-| `GET /api/cases/:id/word` | Descarga un `.docx` cuando el escrito completo tiene una aprobación guardada. |
+| `POST /api/cases/:id/word-proposal` | Recibe `{"confirmProcessing":true,"version":…}` y genera una propuesta alternativa a partir del dictamen. Usa el mismo formato de eventos que el análisis y no modifica el escrito guardado. |
+| `GET /api/cases/:id/word` | Descarga el `.docx` del escrito guardado. Si aún no fue aprobado, lo identifica como borrador. |
 
 ## Revisión antes del envío
 
@@ -26,6 +28,8 @@ Tras cargar los PDF y autorizar su procesamiento, el panel inicia el análisis. 
 
 El dictamen consulta una selección de artículos del Normograma DIAN y distingue la norma vigente de la que puede regir por transición. La hoja de ruta es interna: ordena las actuaciones, indica responsable, momento, pruebas, entregables y alternativas cuando corresponda. No se incluye en el Word ni sustituye la revisión de un abogado aduanero.
 
-En **Respuesta Word**, **Copiar cuerpo para Word** copia el borrador editable con sus párrafos y títulos. En Word, pega con **Mantener formato de origen**. La descarga `.docx` conserva el formato e incluye los datos del escrito completo. Para un expediente existente, vuelve a analizarlo desde **Dictamen** y aplica la nueva propuesta en **Respuesta Word** solo si quieres reemplazar el cuerpo actual. Revisa las pruebas, las solicitudes y cualquier marcador `[PENDIENTE: …]` antes de presentar.
+En **Respuesta Word**, **Copiar cuerpo para Word** copia el borrador editable con sus párrafos y títulos. En Word, pega con **Mantener formato de origen**. El botón **Generar nueva Respuesta Word** crea una alternativa sin repetir el análisis ni reemplazar el escrito actual. Revisa la vista previa y selecciona **Aplicar propuesta** si quieres reemplazar el asunto y el cuerpo. Guarda los cambios para habilitar la descarga `.docx`, disponible tanto para borradores como para respuestas aprobadas. Revisa las pruebas, las solicitudes y cualquier marcador `[PENDIENTE: …]` antes de presentar.
+
+En **Ficha del expediente**, la opción **Eliminar expediente** solicita confirmación antes de quitar definitivamente el registro y sus documentos asociados.
 
 El sistema no equipara la fecha de expedición, entrega o notificación a la fecha base de un término. Solo estima vencimientos si el término se expresa en días hábiles y el evento que fija la fecha base está acreditado; excluye la fecha base, fines de semana, festivos nacionales y, si existen, las exclusiones históricas del expediente. Verifica el cómputo y posibles suspensiones antes de actuar. El archivo Word queda listo para firma tras la revisión; el envío y la radicación son externos y sus constancias se anotan en la ficha.

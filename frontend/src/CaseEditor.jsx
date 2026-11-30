@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, FileCheck2, FileText, Files, Scale, Sparkles } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, FileCheck2, FileText, Files, Scale, Sparkles, Trash2 } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
 import { letterClipboardHtml } from './letter-format.mjs';
 
@@ -40,7 +40,7 @@ function Roadmap({roadmap, citations}) {
   </Section>;
 }
 
-export function CaseEditor({entry, updated, back}) {
+export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [tab, setTab] = useState(0);
   const [record, setRecord] = useState(entry.record);
   const [error, setError] = useState('');
@@ -49,12 +49,15 @@ export function CaseEditor({entry, updated, back}) {
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [wordConsent, setWordConsent] = useState(false);
+  const [showProposal, setShowProposal] = useState(false);
   const autoStarted = useRef(false);
   const bodyInput = useRef(null);
   const analysis = entry.analysis;
   const facts = analysis?.facts;
   const dirty = editableFields.some((key) => record[key] !== entry.record[key]);
   const locked = saving || Boolean(progress);
+  const matchesProposal = analysis && record.body === analysis.letter.slice(0, 30000) && record.subject === analysis.subject.slice(0, 250);
 
   function assign(patch, reset = true) {
     setRecord((current) => ({ ...current, ...patch, ...(reset && Object.keys(patch).some((key) => letterFields.has(key) && patch[key] !== current[key]) ? { reviewed: false } : {}) }));
@@ -104,13 +107,27 @@ export function CaseEditor({entry, updated, back}) {
     setError(''); setNotice(''); setProgress('Preparando el análisis…');
     try {
       const next = await readAnalysis(entry.id, setProgress);
-      setRecord(next.record); updated(next);
+      setRecord(next.record); updated(next); setShowProposal(false);
       if (next.analysisWarning) setError(next.analysisWarning);
       else setNotice('Ficha actualizada y dictamen generado. Revisa la hoja de ruta, las fuentes y los plazos antes de actuar.');
     }
     catch (failure) { setError(failure.message); }
     finally { setProgress(''); setConsent(false); }
   }, [entry.id, updated]);
+  async function generateWord() {
+    setError(''); setNotice(''); setCopyNotice(''); setProgress('Preparando una nueva respuesta…');
+    try {
+      updated(await readAnalysis(entry.id, setProgress, 'word-proposal', entry.version));
+      setShowProposal(true);
+      setNotice('Nueva propuesta disponible. Tu escrito actual no se modificó.');
+    } catch (failure) { setError(failure.message); }
+    finally { setProgress(''); }
+  }
+  function applyProposal() {
+    assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) });
+    setShowProposal(false);
+    setNotice('Propuesta aplicada al editor. Guarda los cambios para descargarla.');
+  }
   useEffect(() => {
     if (!entry.analyzeOnOpen || autoStarted.current) return;
     autoStarted.current = true;
@@ -163,6 +180,9 @@ export function CaseEditor({entry, updated, back}) {
         </div>
         <Label title="Resolución o resultado del expediente"><textarea rows="4" value={record.outcome} disabled={locked} maxLength={10000} onChange={(event) => assign({ outcome: event.target.value })} placeholder="Decisión, fecha y referencias del resultado"/></Label>
       </Section>
+      <Section icon={Trash2} title="Eliminar expediente" subtitle="Elimina este expediente, su dictamen, su respuesta y los PDF asociados.">
+        <button type="button" className="button danger-outline" disabled={locked} onClick={() => confirmDelete(dirty)}><Trash2 size={17}/> Eliminar expediente</button>
+      </Section>
     </>}
     {tab === 1 && <>
       <Section icon={Sparkles} title={analysis ? 'Análisis documental y normativo' : 'Generar dictamen'} subtitle="La IA contrasta el acto con fuentes oficiales. El resultado necesita revisión jurídica.">
@@ -187,7 +207,22 @@ export function CaseEditor({entry, updated, back}) {
     </>}
     {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la respuesta formal, no el dictamen interno.">
       <div className="subtle-box instruction"><CircleAlert size={18}/><span>Revisa hechos, citas, anexos y canal de presentación. La aplicación no envía correos ni radica documentos.</span></div>
-      {analysis && <button className="button outline" disabled={locked || (record.body === analysis.letter && record.subject === analysis.subject)} onClick={() => { assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) }); setNotice('Propuesta copiada al editor.'); }}><Sparkles size={16}/> {record.body ? 'Reemplazar cuerpo con la propuesta' : 'Usar propuesta del dictamen'}</button>}
+      {analysis ? <div className="word-proposal stack">
+        <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar el dictamen y la propuesta anterior con el proveedor de IA.</label>
+        <div className="action-row">
+          <button type="button" className="button outline" disabled={locked || !wordConsent} onClick={generateWord}><Sparkles size={16}/> Generar nueva Respuesta Word</button>
+          {!showProposal && <button type="button" className="button outline" disabled={locked || matchesProposal} onClick={() => setShowProposal(true)}>Ver propuesta disponible</button>}
+        </div>
+        {showProposal && <div className="stack">
+          <p><strong>Propuesta · {analysis.subject}</strong></p>
+          <p className="prose proposal-preview" tabIndex={0}>{analysis.letter}</p>
+          <p className="muted small">Si aplicas la propuesta, se reemplazarán el asunto y el cuerpo, no la firma ni los anexos.</p>
+          <div className="action-row">
+            <button type="button" className="button primary" disabled={locked || matchesProposal} onClick={applyProposal}>Aplicar propuesta</button>
+            <button type="button" className="button outline" disabled={locked} onClick={() => setShowProposal(false)}>Cerrar vista previa</button>
+          </div>
+        </div>}
+      </div> : <p className="muted small">Genera el análisis desde Dictamen para crear propuestas de respuesta.</p>}
       <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Dependencia destinataria" value={record.office}/></dl>
       {field('subject', 'Asunto', { maxLength: 250 })}
       <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
@@ -195,9 +230,12 @@ export function CaseEditor({entry, updated, back}) {
       {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
       <div className="fields">{field('signer', 'Nombre del firmante', { maxLength: 180 })}{field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}</div>
       {field('contact', 'Datos de contacto para notificaciones', { maxLength: 350 })}
-      <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
-      <label className="check-line"><input type="checkbox" checked={record.reviewed} onChange={(event) => assign({ reviewed: event.target.checked })}/> He revisado la respuesta y sus fundamentos jurídicos. Apruebo la versión para firma.</label>
-      {entry.record.reviewed && !dirty ? <a className="button primary" href={`/api/cases/${entry.id}/word`} download><ArrowDownToLine size={17}/> Descargar Word (.docx)</a> : <p className="muted small">Guarda la aprobación para habilitar la descarga.</p>}
+      <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} disabled={locked} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
+      <label className="check-line"><input type="checkbox" checked={record.reviewed} disabled={locked} onChange={(event) => assign({ reviewed: event.target.checked })}/> He revisado la respuesta y sus fundamentos jurídicos. Apruebo la versión para firma.</label>
+      {entry.record.body.trim() && !dirty ? <a className="button primary" href={`/api/cases/${entry.id}/word`} download><ArrowDownToLine size={17}/> {entry.record.reviewed ? 'Descargar Respuesta Word (.docx)' : 'Descargar borrador Word (.docx)'}</a> : <>
+        <p className="muted small">Guarda el cuerpo del escrito para habilitar el vínculo de descarga (.docx).</p>
+        {dirty && record.body.trim() && <button type="button" className="button primary" disabled={locked} onClick={save}><Check size={17}/> {saving ? 'Guardando…' : 'Guardar para descargar'}</button>}
+      </>}
     </Section>}
   </div>;
 }

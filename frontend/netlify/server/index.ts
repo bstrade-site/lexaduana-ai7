@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Config } from '@netlify/server';
+import { getContext, type Config } from '@netlify/server';
 import { getStore } from '@netlify/blobs';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { cases } from '../../db/schema.js';
-import { analyze } from './analysis.mjs';
+import { analyze, generateAlternateLetter } from './analysis.mjs';
 import { makeLetter } from './letter.mjs';
 import { deadlines, defaultRecord, populateCase, recordUpdate } from './rules.mjs';
 
@@ -14,6 +14,7 @@ const pdfLimit = 8 * 1024 * 1024;
 const anonymousActor = 'anonymous';
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const pdfStore = () => getStore({ name: 'customs-case-documents', consistency: 'strong' });
+const pdfPrefix = (id: string) => `${getContext().deploy.context === 'production' ? '' : 'nonproduction/'}${id}/`;
 const clientKey = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
@@ -77,11 +78,12 @@ async function createCase(req: Request) {
     if (!/\.pdf$/i.test(upload.name) || await upload.slice(0, 5).text() !== '%PDF-') throw new ApiError(400, 'Adjunta archivos PDF válidos.');
   }
   const id = randomUUID();
+  const prefix = pdfPrefix(id);
   const stored = [];
   const store = pdfStore();
   try {
     for (const [index, file] of uploads.entries()) {
-      const key = `${id}/${index}`;
+      const key = `${prefix}${index}`;
       await store.set(key, await file.arrayBuffer());
       stored.push({ key, name: file.name.slice(0, 180).replace(/[\u0000-\u001f\u007f]/g, '') });
     }
@@ -93,13 +95,13 @@ async function createCase(req: Request) {
   }
 }
 
-function analysisStream(row: typeof cases.$inferSelect) {
+function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
   const encoder = new TextEncoder();
   let active = true;
   return new Response(new ReadableStream({
     async start(controller) {
       const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
-      send({ progress: 'Cargando los PDF del expediente…' });
+      send({ progress: alternate ? 'Preparando una nueva respuesta…' : 'Cargando los PDF del expediente…' });
       const heartbeat = setInterval(() => send({}), 8000);
       let facts: Parameters<typeof populateCase>[2] | undefined;
       async function persist(extracted: Parameters<typeof populateCase>[2], analysis: Awaited<ReturnType<typeof analyze>> | null, warning?: string) {
@@ -110,6 +112,14 @@ function analysisStream(row: typeof cases.$inferSelect) {
         else send({ result: { ...detail(updated), analysisWarning: warning } });
       }
       try {
+        if (alternate) {
+          const proposal = await generateAlternateLetter(row.analysis, (progress) => send({ progress }));
+          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
+            .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
+          if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
+          else send({ result: detail(updated) });
+          return;
+        }
         const store = pdfStore();
         const files = await Promise.all(row.files.map(async ({key, name}) => {
           const bytes = await store.get(key, { type: 'arrayBuffer' });
@@ -126,7 +136,11 @@ function analysisStream(row: typeof cases.$inferSelect) {
           SIN_FUNDAMENTO_VERIFICABLE: 'No se obtuvieron citas verificables para este acto. No se generó un dictamen.',
           DOCUMENTO_NO_DISPONIBLE: 'No se encontró uno de los PDF archivados.',
         };
-        const message = error instanceof Error && Object.hasOwn(messages, error.message) ? messages[error.message] : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
+        const message = alternate
+          ? error instanceof Error && error.message === 'PROPUESTA_REPETIDA'
+            ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
+            : 'No se pudo generar una nueva propuesta con las fuentes del dictamen. El escrito actual no cambió.'
+          : error instanceof Error && Object.hasOwn(messages, error.message) ? messages[error.message] : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
         if (facts && !row.analysis) {
           try { await persist(facts, null, `Se guardaron los datos del PDF. ${message}`); }
           catch { send({ error: message }); }
@@ -137,6 +151,24 @@ function analysisStream(row: typeof cases.$inferSelect) {
   }), { headers: { ...headers, 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
 }
 
+async function deleteCase(req: Request, id: string) {
+  const payload = await bounded(req, 1024);
+  let version;
+  try { version = JSON.parse(payload.toString('utf8'))?.version; } catch { throw new ApiError(400, 'JSON no válido.'); }
+  if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) throw new ApiError(400, 'La versión del expediente no es válida.');
+  const prefix = pdfPrefix(id);
+  await db.transaction(async (transaction) => {
+    const [removed] = await transaction.delete(cases).where(and(eq(cases.id, id), eq(cases.version, version))).returning({ files: cases.files });
+    if (!removed) throw new ApiError(409, 'El expediente cambió o ya no existe. Vuelve al registro para comprobarlo.');
+    const files = removed.files.filter(({key}) => key.startsWith(prefix));
+    if (!files.length) return;
+    const store = pdfStore();
+    const results = await Promise.allSettled(files.map(({key}) => store.delete(key)));
+    if (results.some(({status}) => status === 'rejected')) throw new ApiError(503, 'No se pudieron eliminar todos los PDF. Reintenta para completar la eliminación del expediente.');
+  });
+  return json({ deleted: true });
+}
+
 export default async function handler(req: Request) {
   try {
     const url = new URL(req.url);
@@ -144,12 +176,13 @@ export default async function handler(req: Request) {
     if (api !== 'api' || rest.length) return json({ error: 'Ruta no encontrada.' }, 404);
     if (resource !== 'cases') return json({ error: 'Ruta no encontrada.' }, 404);
     const origin = req.headers.get('origin');
-    if (['POST', 'PATCH'].includes(req.method) && origin !== null && origin !== url.origin) {
+    if (['POST', 'PATCH', 'DELETE'].includes(req.method) && origin !== null && origin !== url.origin) {
       throw new ApiError(403, 'Origen de la solicitud no autorizado.');
     }
     if (!id && req.method === 'GET') return await listCases(url);
     if (!id && req.method === 'POST') return await createCase(req);
     if (!id || !uuid.test(id)) return json({ error: 'Expediente no encontrado.' }, 404);
+    if (!action && !fileIndex && req.method === 'DELETE') return await deleteCase(req, id);
     const [row] = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
     if (!row) return json({ error: 'Expediente no encontrado.' }, 404);
     if (!action && req.method === 'GET') return json(detail(row));
@@ -167,12 +200,15 @@ export default async function handler(req: Request) {
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
       return json(detail(updated));
     }
-    if (action === 'analysis' && !fileIndex && req.method === 'POST') {
+    if ((action === 'analysis' || action === 'word-proposal') && !fileIndex && req.method === 'POST') {
+      const alternate = action === 'word-proposal';
+      if (alternate && !row.analysis) throw new ApiError(409, 'Genera el dictamen antes de solicitar otra respuesta.');
       const data = await bounded(req, 1024);
-      let consent;
-      try { consent = JSON.parse(data.toString('utf8'))?.confirmProcessing; } catch { throw new ApiError(400, 'JSON no válido.'); }
-      if (consent !== true) throw new ApiError(400, 'Confirma el procesamiento de los PDF por IA.');
-      return analysisStream(row);
+      let input;
+      try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
+      if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
+      return analysisStream(row, alternate);
     }
     if (action === 'pdf' && fileIndex && /^\d$/.test(fileIndex) && req.method === 'GET') {
       const file = row.files[Number(fileIndex)];
@@ -182,9 +218,10 @@ export default async function handler(req: Request) {
     }
     if (action === 'word' && !fileIndex && req.method === 'GET') {
       const record = { ...defaultRecord, ...row.record };
-      if (!record.reviewed) throw new ApiError(409, 'Guarda y aprueba el escrito antes de descargarlo.');
+      if (!record.body.trim()) throw new ApiError(409, 'Guarda el cuerpo del escrito antes de descargarlo.');
       const document = await makeLetter(row.client, record);
-      return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': 'attachment; filename="Respuesta-DIAN.docx"' } });
+      const filename = record.reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
+      return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
     }
     return json({ error: 'Ruta no encontrada.' }, 404);
   } catch (error) {
