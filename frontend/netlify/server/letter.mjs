@@ -1,14 +1,17 @@
 import { AlignmentType, Document, Packer, Paragraph, TextRun } from 'docx';
+import { letterParagraphs, letterTypography } from '../../src/letter-format.mjs';
 
 export function makeLetter(client, record) {
-  const paragraph = (text, bold = false) => new Paragraph({
-    spacing: { after: 170, line: 285 },
+  const { font, size, lineHeight, paragraphGap } = letterTypography;
+  const paragraph = (text, bold = false, before = 0, keepNext = false) => new Paragraph({
+    spacing: { before: before * 20, after: paragraphGap * 20, line: lineHeight * 240 },
+    keepNext,
     children: [new TextRun({ text, bold })],
   });
   const today = new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeZone: 'America/Bogota' }).format(new Date());
   const document = new Document({
     title: record.subject,
-    styles: { default: { document: { run: { font: 'Calibri', size: 23, color: '202020' } } } },
+    styles: { default: { document: { run: { font, size: size * 2, color: '202020' } } } },
     sections: [{
       children: [
         new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 300 }, text: today }),
@@ -17,7 +20,7 @@ export function makeLetter(client, record) {
         paragraph(record.office),
         paragraph(`Asunto: ${record.subject}`, true),
         paragraph(`Referencia: ${record.act}  |  Interesado: ${client}`),
-        ...record.body.split(/\r?\n/).filter((line) => line.trim()).map((line) => paragraph(line)),
+        ...letterParagraphs(record.body).map(({ text, heading, before }) => paragraph(text, heading, before, heading)),
         paragraph('Atentamente,'),
         paragraph(record.signer, true),
         paragraph(record.capacity),
