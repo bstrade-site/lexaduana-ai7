@@ -14,6 +14,7 @@ export function makeLetter(client, record) {
     styles: { default: { document: { run: { font, size: size * 2, color: '202020' } } } },
     sections: [{
       children: [
+        ...(!record.reviewed ? [paragraph('BORRADOR · PENDIENTE DE REVISIÓN', true)] : []),
         new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 300 }, text: today }),
         paragraph('Señores'),
         paragraph('Dirección de Impuestos y Aduanas Nacionales – DIAN', true),

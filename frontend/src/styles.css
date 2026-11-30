@@ -43,6 +43,9 @@ svg{flex-shrink:0}
 .primary:not(:disabled):hover{background:var(--copper-deep);border-color:var(--copper-deep)}
 .outline{background:#fff;border-color:var(--line);color:var(--ink)}
 .outline:not(:disabled):hover{background:#f5ebe4;border-color:#ddc5b5}
+.action-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.action-row .button{white-space:normal}
+.danger,.danger-outline{border-color:#9a3433}.danger{background:#9a3433;color:#fff}.danger:not(:disabled):hover{background:#792725}.danger-outline{background:#fff;color:#8e2f2f}.danger-outline:not(:disabled):hover{background:#fff0ef}
+.word-proposal{padding:13px;border:1px solid var(--line);border-radius:8px;background:#fcfaf8}.proposal-preview{max-height:300px;overflow:auto;padding:12px;border:1px solid var(--line);border-radius:7px;background:#fff}
 .hero{position:relative;isolation:isolate;overflow:hidden;min-height:262px;display:flex;align-items:center;border-radius:14px;background:#191512;border:1px solid #2d231e;box-shadow:0 14px 22px -20px #190d09a0}
 .hero-art{position:absolute;inset:0;z-index:-1;background:linear-gradient(93deg,#1d1814 2%,#1d1814 30%,#1d1814e6 44%,#1713102b 73%,#18141155 100%),url('/cextac-globo.webp') right 35% / min(70%,760px) auto no-repeat,radial-gradient(ellipse at 70% 58%,#382418 0%,#191512 70%);background-blend-mode:normal,screen,normal}
 .hero-copy{padding:26px 33px;max-width:540px;position:relative}
