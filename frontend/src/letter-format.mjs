@@ -1,5 +1,11 @@
 export const letterTypography = { font: 'Calibri', size: 11.5, lineHeight: 1.2, paragraphGap: 7 };
 
+export function letterRecipient(record) {
+  const office = (record.letterOffice?.trim() || record.office?.trim() || '').replace(/\s+/g, ' ');
+  const name = office.normalize('NFD').replace(/\p{M}/gu, '');
+  return /^(?:dian|direccion de impuestos y aduanas nacionales(?:\s*[-–—(]\s*dian\)?)?)\.?$/i.test(name) ? '' : office;
+}
+
 export function letterParagraphs(body) {
   const paragraphs = [];
   let blankLines = 0;

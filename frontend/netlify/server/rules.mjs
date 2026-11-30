@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { letterRecipient } from '../../src/letter-format.mjs';
 import { validDate, businessDeadline } from './calendar.mjs';
 
 const text = (max) => z.string().trim().max(max);
@@ -10,19 +11,28 @@ export const defaultRecord = {
   responseRule: '', authorityBase: '', authorityDays: null, authorityRule: '', exclusions: [],
   clientEvidence: '', notificationEvidence: '', responseBaseEvidence: '', authorityBaseEvidence: '',
   responded: '', filed: '', radicado: '', declared: '', currency: '', declaredEvidence: '', outcome: '',
-  office: '', subject: '', signer: '', capacity: '', contact: '', body: '', attachments: '', reviewed: false,
+  office: '', letterOffice: '', subject: '', signer: '', capacity: '', contact: '', body: '', attachments: '', reviewed: false,
 };
 
 const recordSchema = z.object({
   responded: date, filed: date, radicado: text(120),
-  outcome: text(10000), subject: text(250),
+  outcome: text(10000), subject: text(250), letterOffice: text(240).optional(),
   signer: text(180), capacity: text(200), contact: text(350), body: text(30000), attachments: text(4000), reviewed: z.boolean(),
 });
 
 export const recordUpdate = z.object({ version: z.number().int().positive(), record: recordSchema }).superRefine(({record}, ctx) => {
   if (Boolean(record.filed) !== Boolean(record.radicado)) ctx.addIssue({ code: 'custom', message: 'Registra juntos la fecha de radicación y el número de radicado.' });
-  if (record.reviewed && (['subject', 'body', 'signer', 'capacity', 'contact'].some((field) => !record[field]) || /\[(?:pendiente|completar|verificar)/i.test(record.body))) ctx.addIssue({ code: 'custom', message: 'Completa los datos de la carta y resuelve los campos pendientes antes de aprobarla.' });
 });
+
+export function letterReviewIssue(client, record) {
+  const office = letterRecipient(record);
+  if (!client || !record.act || !office) return 'Confirma el interesado, la referencia del acto y la dependencia destinataria de la DIAN antes de aprobar el escrito.';
+  const required = [record.subject, record.body, record.signer, record.capacity, record.contact];
+  if (required.some((value) => !value.trim()) || [...required, client, record.act, office, record.attachments].some((value) => /\[\s*(?:pendiente|completar|verificar)/i.test(value))) {
+    return 'Completa los datos de la carta y resuelve los campos pendientes antes de aprobarla.';
+  }
+  return '';
+}
 
 export function populateCase(currentClient, currentRecord, facts, analysis) {
   const cut = (value, max) => value.trim().slice(0, max);
