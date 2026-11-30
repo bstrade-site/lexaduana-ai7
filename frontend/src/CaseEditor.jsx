@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, FileCheck2, FileText, Files, Scale, Sparkles } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, FileCheck2, FileText, Files, Scale, Sparkles } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
+import { letterClipboardHtml } from './letter-format.mjs';
 
 const tabs = [[Files, 'Ficha del expediente'], [Scale, 'Dictamen'], [FileCheck2, 'Respuesta Word']];
 const letterFields = new Set(['subject', 'signer', 'capacity', 'contact', 'body', 'attachments']);
@@ -44,10 +45,12 @@ export function CaseEditor({entry, updated, back}) {
   const [record, setRecord] = useState(entry.record);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [copyNotice, setCopyNotice] = useState('');
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
   const [consent, setConsent] = useState(false);
   const autoStarted = useRef(false);
+  const bodyInput = useRef(null);
   const analysis = entry.analysis;
   const facts = analysis?.facts;
   const dirty = editableFields.some((key) => record[key] !== entry.record[key]);
@@ -55,11 +58,35 @@ export function CaseEditor({entry, updated, back}) {
 
   function assign(patch, reset = true) {
     setRecord((current) => ({ ...current, ...patch, ...(reset && Object.keys(patch).some((key) => letterFields.has(key) && patch[key] !== current[key]) ? { reviewed: false } : {}) }));
+    if ('body' in patch) setCopyNotice('');
     setNotice('');
   }
   function field(key, title, props = {}) {
     const { hint, ...rest } = props;
     return <Label title={title} hint={hint}><input {...rest} disabled={locked} value={record[key] ?? ''} onChange={(event) => assign({ [key]: event.target.value })}/></Label>;
+  }
+  async function copyBody() {
+    setCopyNotice('');
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([letterClipboardHtml(record.body)], { type: 'text/html' }),
+          'text/plain': new Blob([record.body], { type: 'text/plain' }),
+        })]);
+        setCopyNotice('Cuerpo copiado con formato. En Word, pega con «Mantener formato de origen».');
+        return;
+      } catch {}
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(record.body);
+        setCopyNotice('Cuerpo copiado como texto, con sus saltos de línea.');
+        return;
+      }
+    } catch {}
+    bodyInput.current?.focus();
+    bodyInput.current?.select();
+    setCopyNotice('El navegador no permitió copiar automáticamente. Usa Ctrl+C o ⌘+C para copiar el texto seleccionado.');
   }
   async function save() {
     setSaving(true); setError(''); setNotice('');
@@ -89,7 +116,7 @@ export function CaseEditor({entry, updated, back}) {
     autoStarted.current = true;
     void run();
   }, [entry.analyzeOnOpen, run]);
-  function switchTab(index) { setTab(index); setError(''); setNotice(''); }
+  function switchTab(index) { setTab(index); setError(''); setNotice(''); setCopyNotice(''); }
 
   return <div className="case-editor">
     <button className="text-button back" onClick={back} disabled={locked}><ArrowLeft size={16}/> Volver a expedientes</button>
@@ -163,7 +190,9 @@ export function CaseEditor({entry, updated, back}) {
       {analysis && <button className="button outline" disabled={locked || (record.body === analysis.letter && record.subject === analysis.subject)} onClick={() => { assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) }); setNotice('Propuesta copiada al editor.'); }}><Sparkles size={16}/> {record.body ? 'Reemplazar cuerpo con la propuesta' : 'Usar propuesta del dictamen'}</button>}
       <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Dependencia destinataria" value={record.office}/></dl>
       {field('subject', 'Asunto', { maxLength: 250 })}
-      <Label title="Cuerpo del escrito" hint="Incluye hechos, fundamentos, solicitudes y pruebas. Resuelve todo campo [PENDIENTE] de la propuesta."><textarea rows="15" value={record.body} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
+      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
+      <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
+      {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
       <div className="fields">{field('signer', 'Nombre del firmante', { maxLength: 180 })}{field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}</div>
       {field('contact', 'Datos de contacto para notificaciones', { maxLength: 350 })}
       <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
