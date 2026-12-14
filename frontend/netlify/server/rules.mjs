@@ -5,19 +5,24 @@ import { validDate, businessDeadline } from './calendar.mjs';
 const text = (max) => z.string().trim().max(max);
 const date = text(10).refine((value) => !value || validDate(value), 'Fecha no válida.');
 const days = z.number().int().min(1).max(365).nullable();
+const exclusionsArray = z.array(text(10).refine((value) => validDate(value), 'Fecha inhábil no válida.')).max(120);
 
 export const defaultRecord = {
   act: '', type: '', notificationDate: '', notificationMethod: '', responseBase: '', responseDays: null,
   responseRule: '', authorityBase: '', authorityDays: null, authorityRule: '', exclusions: [],
   clientEvidence: '', notificationEvidence: '', responseBaseEvidence: '', authorityBaseEvidence: '',
   responded: '', filed: '', radicado: '', declared: '', currency: '', declaredEvidence: '', outcome: '',
-  office: '', letterOffice: '', subject: '', signer: '', capacity: '', contact: '', body: '', attachments: '', reviewed: false,
+  office: '', letterOffice: '', city: 'Bogotá D.C.', clientNit: '', subject: '', signer: '', signerId: '',
+  capacity: '', contact: '', body: '', attachments: '', reviewed: false,
 };
 
 const recordSchema = z.object({
   responded: date, filed: date, radicado: text(120),
-  outcome: text(10000), subject: text(250), letterOffice: text(240).optional(),
-  signer: text(180), capacity: text(200), contact: text(350), body: text(30000), attachments: text(4000), reviewed: z.boolean(),
+  outcome: text(10000), city: text(100).optional(), clientNit: text(60).optional(),
+  letterOffice: text(240).optional(), subject: text(250), signer: text(180),
+  signerId: text(80).optional(), capacity: text(200), contact: text(350),
+  body: text(30000), attachments: text(4000), exclusions: exclusionsArray.optional(),
+  reviewed: z.boolean(),
 });
 
 export const recordUpdate = z.object({ version: z.number().int().positive(), record: recordSchema }).superRefine(({record}, ctx) => {
