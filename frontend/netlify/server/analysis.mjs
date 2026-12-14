@@ -172,16 +172,58 @@ function relevant({ source, articles }, facts) {
   }).filter(({score}) => score > 0).sort((left, right) => right.score - left.score).slice(0, cap).map(({article}) => article);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function generate(ai, schema, instruction, parts) {
   const responseJsonSchema = z.toJSONSchema(schema);
   delete responseJsonSchema.$schema;
-  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim();
-  const response = await ai.models.generateContent({
-    model,
-    contents: [{ role: 'user', parts }],
-    config: { systemInstruction: instruction, responseMimeType: 'application/json', responseJsonSchema, maxOutputTokens: 12000, httpOptions: { timeout: 110000, retryOptions: { attempts: 1 } } },
-  });
-  return schema.parse(JSON.parse(response.text ?? 'null'));
+
+  const primary = (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim();
+  // Cascada de modelos si el principal tiene congestión 503 o límite 429
+  const candidates = [...new Set([
+    primary,
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-pro',
+  ])];
+
+  let lastError;
+  for (const model of candidates) {
+    // Hasta 2 intentos por modelo con pausa progresiva
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction: instruction,
+            responseMimeType: 'application/json',
+            responseJsonSchema,
+            maxOutputTokens: 12000,
+            httpOptions: { timeout: 110000, retryOptions: { attempts: 1 } },
+          },
+        });
+        return schema.parse(JSON.parse(response.text ?? 'null'));
+      } catch (err) {
+        lastError = err;
+        const status = err?.status ?? err?.code;
+        const msg = String(err?.message || '');
+        const isTransient = status === 503 || status === 429 || /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(msg);
+        const isNotFound = status === 404 || /404|NOT_FOUND|no longer available/i.test(msg);
+
+        if (isNotFound) {
+          console.warn(`Modelo ${model} no disponible (404). Pasando al siguiente respaldo...`);
+          break; // Salta de inmediato al siguiente modelo de la lista
+        }
+        if (isTransient) {
+          console.warn(`Modelo ${model} saturado (intento ${attempt}/2). Reintentando...`);
+          if (attempt < 2) await sleep(2500 * attempt);
+          continue;
+        }
+        throw err; // Errores de esquema o permisos no se reintentan
+      }
+    }
+  }
+  throw lastError;
 }
 
 export async function analyze(files, progress, extracted) {
