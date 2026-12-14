@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, Eye, FileCheck2, FileText, Files, Plus, Scale, Sparkles, Trash2, UploadCloud, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Compass, Copy, Eye, FileCheck2, FileText, Files, GitBranch, Plus, Scale, Sparkles, Trash2, X } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
 import { letterClipboardHtml, letterRecipient } from './letter-format.mjs';
 
-const tabs = [[Files, 'Ficha del expediente'], [Scale, 'Dictamen'], [FileCheck2, 'Respuesta Word']];
+const tabs = [
+  [Files, 'Ficha del expediente'],
+  [Scale, 'Dictamen'],
+  [FileCheck2, 'Respuesta Word'],
+  [GitBranch, 'Seguimiento y escenarios'],
+];
 const letterFields = new Set(['city', 'clientNit', 'letterOffice', 'subject', 'signer', 'signerId', 'capacity', 'contact', 'body', 'attachments']);
 const editableFields = [...letterFields, 'responded', 'filed', 'radicado', 'outcome', 'exclusions', 'reviewed'];
 
@@ -57,6 +62,45 @@ function Roadmap({roadmap, citations}) {
   </Section>;
 }
 
+function ProcedibilidadCard({ procedibilidad }) {
+  if (!procedibilidad?.proceso) return null;
+  const { proceso: proc, seccional: sec, fechasCalculadas: fechas } = procedibilidad;
+  return (
+    <Section icon={Compass} title="Procedibilidad, etapa siguiente y jurisdicción" subtitle={`Ruta procesal identificada según el tipo de acto (${proc.nombre}).`}>
+      <dl className="facts ficha-facts">
+        <Datum title="Etapa actual" value={proc.etapaActual}/>
+        <Datum title="Actuación procedente ahora" value={proc.actuacionSiguiente} evidence={proc.normaBase}/>
+        <Datum title="Requisito de procedibilidad" value={proc.requisitoProcedibilidad}/>
+        <Datum title="Dependencia / Entidad competente" value={proc.entidadDestino}/>
+      </dl>
+      <div className="term-grid" style={{ marginTop: '14px' }}>
+        <div className="term-box stack">
+          <h3>Plazo normativo de actuación</h3>
+          <p>{proc.usuarioPlazoTexto}</p>
+          {fechas?.vencimientoActuacionUsuario && (
+            <div className="term-result"><CalendarClock size={17}/><span>Límite estimado por norma: <strong>{formatDate(fechas.vencimientoActuacionUsuario)}</strong></span></div>
+          )}
+        </div>
+        <div className="term-box stack">
+          <h3>Control de Silencio Administrativo Positivo</h3>
+          <p>{proc.dianPlazoTexto}</p>
+          {fechas?.vencimientoMaximoDianSilencioPositivo && (
+            <div className="term-result"><CalendarClock size={17}/><span>Límite estimado DIAN: <strong>{formatDate(fechas.vencimientoMaximoDianSilencioPositivo)}</strong></span></div>
+          )}
+          <p className="muted small">{proc.silencioPositivo}</p>
+        </div>
+      </div>
+      {sec && (
+        <dl className="facts ficha-facts" style={{ marginTop: '14px' }}>
+          <Datum title="Procuraduría competente (Conciliación)" value={sec.procuraduria} evidence={`Traslado simultáneo obligatorio: ${sec.buzonJudicialDian}`}/>
+          <Datum title="Juez Contencioso (menor cuantía)" value={sec.contenciosoMenorCuantia} evidence={sec.canalJudicial}/>
+          <Datum title="Tribunal Contencioso (mayor cuantía)" value={sec.contenciosoMayorCuantia}/>
+        </dl>
+      )}
+    </Section>
+  );
+}
+
 export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [tab, setTab] = useState(0);
   const [record, setRecord] = useState(entry.record);
@@ -70,12 +114,16 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [previewPdf, setPreviewPdf] = useState(null);
   const [consent, setConsent] = useState(false);
   const [wordConsent, setWordConsent] = useState(false);
+  const [postConsent, setPostConsent] = useState(false);
+  const [submittedText, setSubmittedText] = useState(() => entry.record?.body || entry.analysis?.letter || '');
+  const [submittedDate, setSubmittedDate] = useState(() => entry.record?.filed || entry.record?.responded || '');
   const [showProposal, setShowProposal] = useState(false);
   const autoStarted = useRef(false);
   const bodyInput = useRef(null);
   const extraInput = useRef(null);
   const analysis = entry.analysis;
   const facts = analysis?.facts;
+  const postResponse = analysis?.postResponse;
   const exclusions = Array.isArray(record.exclusions) ? record.exclusions : [];
   const dirty = editableFields.some((key) => {
     if (key === 'exclusions') return JSON.stringify(exclusions) !== JSON.stringify(entry.record.exclusions || []);
@@ -163,13 +211,16 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     setError(''); setNotice(''); setProgress('Preparando el análisis…');
     try {
       const next = await readAnalysis(entry.id, setProgress);
-      setRecord(next.record); updated(next); setShowProposal(false);
+      setRecord(next.record);
+      if (!submittedText && next.analysis?.letter) setSubmittedText(next.analysis.letter);
+      updated(next); setShowProposal(false);
       if (next.analysisWarning) setError(next.analysisWarning);
       else setNotice('Ficha actualizada y dictamen generado. Revisa la hoja de ruta, las fuentes y los plazos antes de actuar.');
     }
     catch (failure) { setError(failure.message); }
     finally { setProgress(''); setConsent(false); }
-  }, [entry.id, updated]);
+  }, [entry.id, submittedText, updated]);
+
   async function generateWord() {
     setError(''); setNotice(''); setCopyNotice(''); setProgress('Preparando una nueva respuesta…');
     try {
@@ -179,16 +230,38 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     } catch (failure) { setError(failure.message); }
     finally { setProgress(''); setWordConsent(false); }
   }
+
+  async function runPostResponse() {
+    setError(''); setNotice(''); setProgress('Analizando proceso general, términos DIAN y escenarios futuros…');
+    try {
+      const next = await readAnalysis(entry.id, setProgress, 'post-response', entry.version, {
+        submittedText,
+        submittedDate,
+      });
+      setRecord(next.record);
+      updated(next);
+      setNotice('Análisis post-respuesta generado. Revisa el plazo de decisión de la autoridad y los caminos proyectados.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setProgress('');
+      setPostConsent(false);
+    }
+  }
+
   function applyProposal() {
     assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) });
+    setSubmittedText(analysis.letter.slice(0, 30000));
     setShowProposal(false);
     setNotice('Propuesta aplicada al editor. Guarda los cambios para descargarla.');
   }
+
   useEffect(() => {
     if (!entry.analyzeOnOpen || autoStarted.current) return;
     autoStarted.current = true;
     void run();
   }, [entry.analyzeOnOpen, run]);
+
   function switchTab(index) { setTab(index); setError(''); setNotice(''); setCopyNotice(''); }
 
   return <div className="case-editor">
@@ -199,6 +272,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     {notice && <p className="notice" role="status">{notice}</p>}
     {dirty && !notice && <p className="unsaved" role="status">Tienes cambios sin guardar.</p>}
     {progress && <p className="analysis-progress" role="status"><i/>{progress}</p>}
+
     {tab === 0 && <>
       <Section icon={Files} title="Identificación del acto" subtitle="Ficha automática · Datos identificados en el PDF principal.">
         {!analysis && !progress && <p className="subtle-box">Si falta información, puedes ejecutar o reintentar el análisis desde <button className="text-button" onClick={() => switchTab(1)}>Dictamen</button>.</p>}
@@ -227,7 +301,10 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           </div>
         )}
       </Section>
-      <Section icon={CalendarClock} title="Notificación y términos" subtitle="La fecha base se toma del evento acreditado que da inicio al término; no siempre coincide con la notificación.">
+
+      <ProcedibilidadCard procedibilidad={entry.procedibilidad}/>
+
+      <Section icon={CalendarClock} title="Notificación y términos extraídos del acto" subtitle="La fecha base se toma del evento acreditado que da inicio al término; no siempre coincide con la notificación.">
         <dl className="facts ficha-facts">
           <Datum title="Fecha de notificación" value={record.notificationDate && formatDate(record.notificationDate)} evidence={record.notificationEvidence || facts?.notificationEvidence}/>
           <Datum title="Modalidad" value={record.notificationMethod}/>
@@ -262,83 +339,14 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           )}
         </div>
       </Section>
+
       <Section icon={Scale} title="Valor declarado de la mercancía" subtitle="Solo se muestra si el PDF lo identifica expresamente como valor declarado, no como avalúo o sanción.">
         <dl className="facts term-facts"><Datum title="Importe declarado" value={record.declared && record.currency && `${record.declared} ${record.currency}`} evidence={record.declaredEvidence}/></dl>
       </Section>
+
       <Section icon={FileCheck2} title="Respuesta, radicación y resolución" subtitle="Registra las fechas reales y la decisión final; exportar el Word no equivale a radicar.">
         <div className="fields">
           {field('responded', 'Fecha de respuesta', { type: 'date' })}{field('filed', 'Fecha de radicación', { type: 'date' })}
           {field('radicado', 'Número de radicado', { maxLength: 120, placeholder: 'Número de confirmación DIAN' })}
         </div>
-        <Label title="Resolución o resultado del expediente"><textarea rows="4" value={record.outcome} disabled={locked} maxLength={10000} onChange={(event) => assign({ outcome: event.target.value })} placeholder="Decisión, fecha y referencias del resultado"/></Label>
-      </Section>
-      <Section icon={Trash2} title="Eliminar expediente" subtitle="Elimina este expediente, su dictamen, su respuesta y los PDF asociados.">
-        <button type="button" className="button danger-outline" disabled={locked} onClick={() => confirmDelete(dirty)}><Trash2 size={17}/> Eliminar expediente</button>
-      </Section>
-    </>}
-    {tab === 1 && <>
-      <Section icon={Sparkles} title={analysis ? 'Análisis documental y normativo' : 'Generar dictamen'} subtitle="La IA contrasta el acto con fuentes oficiales. El resultado necesita revisión jurídica.">
-        {!analysis && <p className="muted">Se identifican los hechos, las pruebas disponibles, el valor declarado y los términos que podrían aplicar según el tipo de acto y su régimen.</p>}
-        <label className="check-line"><input type="checkbox" checked={consent} disabled={locked} onChange={(event) => setConsent(event.target.checked)}/> Confirmo que el equipo está autorizado a procesar estos PDF con el proveedor de IA.</label>
-        <button className="button primary" onClick={run} disabled={locked || !consent || dirty}><Sparkles size={17}/> {analysis ? 'Volver a analizar' : 'Analizar PDF'}</button>
-      </Section>
-      {analysis && <>
-        <Section icon={FileText} title="Hallazgos del acto" subtitle="Contrasta los hechos extraídos con el PDF original.">
-          <dl className="facts"><div><dt>Acto</dt><dd>{facts.type}{facts.act ? ` · ${facts.act}` : ''}</dd></div><div><dt>Notificación detectada</dt><dd>{facts.notificationDate || 'Sin fecha acreditada'}{facts.notificationMethod ? ` · ${facts.notificationMethod}` : ''}<small>{facts.notificationEvidence}</small></dd></div><div><dt>Valor declarado</dt><dd>{facts.declared && facts.currency ? `${facts.declared} ${facts.currency}` : 'No identificado'}<small>{facts.declaredEvidence}</small></dd></div></dl>
-          <p className="prose">{facts.facts}</p>{facts.issues && <p className="subtle-box">{facts.issues}</p>}
-        </Section>
-        <Section icon={Scale} title="Dictamen para revisión" subtitle={`Fuentes consultadas el ${formatDate(analysis.checkedAt)}.`}>
-          {analysis.unavailable.length > 0 && <p className="alert">No se pudieron consultar: {analysis.unavailable.join(', ')}.</p>}
-          <p className="prose">{analysis.opinion}</p>
-          {analysis.missing.length > 0 && <><h3>Verificaciones pendientes</h3><ul className="checklist">{analysis.missing.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
-          <div className="term-grid">{[['Término del interesado', analysis.clientTerm], ['Término de la DIAN', analysis.authorityTerm]].map(([title, term]) => <div className="term-box" key={title}><h3>{title}</h3><p><strong>{term.days !== null ? `${term.days} ${term.unit}` : 'Pendiente de verificación'}</strong></p><p>{term.event}</p><p className="muted">{term.reasoning}</p></div>)}</div>
-          <h3>Fuentes oficiales citadas</h3><div className="source-list">{analysis.citations.map((source) => <a key={source.id} href={source.url} target="_blank" rel="noreferrer"><BookOpen size={18}/><span><strong>{source.name} · art. {source.article}</strong><small>{source.heading}</small></span><ArrowUpRight size={16}/></a>)}</div>
-        </Section>
-        {analysis.roadmap ? <Roadmap roadmap={analysis.roadmap} citations={analysis.citations}/> : <Section icon={CalendarClock} title="Hoja de ruta de defensa"><p className="muted">Este dictamen es anterior a la hoja de ruta. Vuelve a analizar el PDF para generarla y actualizar la ficha.</p></Section>}
-      </>}
-    </>}
-    {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la respuesta formal, no el dictamen interno.">
-      <div className="subtle-box instruction"><CircleAlert size={18}/><span>Antes de firmar, coteja la dependencia destinataria con el acto y revisa los hechos, las citas, los anexos y el canal de radicación. La aplicación no presenta el escrito.</span></div>
-      {analysis ? <div className="word-proposal stack">
-        <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar los PDF del expediente, el dictamen y la propuesta anterior con el proveedor de IA.</label>
-        <div className="action-row">
-          <button type="button" className="button outline" disabled={locked || !wordConsent} onClick={generateWord}><Sparkles size={16}/> Generar nueva Respuesta Word</button>
-          {!showProposal && <button type="button" className="button outline" disabled={locked || matchesProposal} onClick={() => setShowProposal(true)}>Ver propuesta disponible</button>}
-        </div>
-        {showProposal && <div className="stack">
-          <p><strong>Propuesta · {analysis.subject}</strong></p>
-          <p className="prose proposal-preview" tabIndex={0}>{analysis.letter}</p>
-          <p className="muted small">Al aplicar la propuesta, solo se reemplazan el asunto y el cuerpo. El destinatario, la firma y los anexos se conservan.</p>
-          <div className="action-row">
-            <button type="button" className="button primary" disabled={locked || matchesProposal} onClick={applyProposal}>Aplicar propuesta</button>
-            <button type="button" className="button outline" disabled={locked} onClick={() => setShowProposal(false)}>Cerrar vista previa</button>
-          </div>
-        </div>}
-      </div> : <p className="muted small">Genera el análisis desde Dictamen para crear propuestas de respuesta.</p>}
-      <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Destinatario en Word" value={letterRecipient(record)}/></dl>
-      <div className="fields">
-        {field('city', 'Ciudad de expedición del escrito', { maxLength: 100, placeholder: 'Ej. Bogotá D.C.' })}
-        {field('clientNit', 'NIT del interesado (opcional)', { maxLength: 60, placeholder: 'Ej. 900.123.456-7' })}
-      </div>
-      {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
-        placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
-      {field('subject', 'Asunto', { maxLength: 250 })}
-      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
-      <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
-      {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
-      <div className="fields">
-        {field('signer', 'Nombre del firmante', { maxLength: 180 })}
-        {field('signerId', 'Cédula / T.P. (opcional)', { maxLength: 80, placeholder: 'Ej. C.C. ... / T.P. ...' })}
-        {field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}
-      </div>
-      {field('contact', 'Datos de contacto para notificaciones', { maxLength: 350 })}
-      <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} disabled={locked} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
-      <label className="check-line"><input type="checkbox" checked={record.reviewed} disabled={locked} onChange={(event) => assign({ reviewed: event.target.checked })}/> He revisado la respuesta y sus fundamentos jurídicos. Apruebo la versión para firma.</label>
-      {entry.record.body.trim() && !dirty ? <a className="button primary" href={`/api/cases/${entry.id}/word`} download><ArrowDownToLine size={17}/> {entry.record.reviewed ? 'Descargar Respuesta Word (.docx)' : 'Descargar borrador Word (.docx)'}</a> : <>
-        <p className="muted small">Guarda el cuerpo del escrito para habilitar el vínculo de descarga (.docx).</p>
-        {dirty && record.body.trim() && <button type="button" className="button primary" disabled={locked} onClick={save}><Check size={17}/> {saving ? 'Guardando…' : 'Guardar para descargar'}</button>}
-      </>}
-    </Section>}
-    {previewPdf && <PdfPreviewModal caseId={entry.id} index={previewPdf.index} name={previewPdf.name} close={() => setPreviewPdf(null)}/>}
-  </div>;
-}
+        <Label title="Resolución o resultado del expediente"><textarea rows="4" value={record.outcome} disabled={locked} maxLength={10000} onChange={(event) => assign({ outcome
