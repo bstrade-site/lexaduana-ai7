@@ -175,7 +175,7 @@ function relevant({ source, articles }, facts) {
 async function generate(ai, schema, instruction, parts) {
   const responseJsonSchema = z.toJSONSchema(schema);
   delete responseJsonSchema.$schema;
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim();
   const response = await ai.models.generateContent({
     model,
     contents: [{ role: 'user', parts }],
