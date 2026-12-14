@@ -324,6 +324,44 @@ export default async function handler(req: Request) {
       const filename = reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
       return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
     }
+
+if (action === 'pdfs' && !fileIndex && req.method === 'POST') {
+      if (row.files.length >= 10) throw new ApiError(400, 'El expediente ya alcanzó el máximo de 10 documentos PDF.');
+      const data = await bounded(req, pdfLimit + 32768);
+      const form = await new Response(data, { headers: { 'Content-Type': req.headers.get('content-type') ?? '' } }).formData().catch(() => null);
+      const files = form?.getAll('pdf') ?? [];
+      if (!files.length || files.some((file) => typeof file === 'string')) throw new ApiError(400, 'Adjunta al menos un archivo PDF válido.');
+      const uploads = files as File[];
+      if (row.files.length + uploads.length > 10) throw new ApiError(400, 'No puedes superar 10 archivos PDF por expediente.');
+      if (uploads.reduce((sum, file) => sum + file.size, 0) > pdfLimit) throw new ApiError(413, 'Los PDF adjuntados no pueden superar 8 MB en total.');
+      for (const upload of uploads) {
+        if (!/\.pdf$/i.test(upload.name) || await upload.slice(0, 5).text() !== '%PDF-') throw new ApiError(400, 'Adjunta archivos PDF válidos.');
+      }
+      const store = pdfStore();
+      const prefix = pdfPrefix(id);
+      const baseIndex = row.files.length;
+      const added: Array<{ key: string; name: string }> = [];
+      try {
+        for (const [offsetIdx, file] of uploads.entries()) {
+          const slot = baseIndex + offsetIdx;
+          const key = `${prefix}${slot}-${randomUUID().slice(0, 8)}`;
+          await store.set(key, await file.arrayBuffer());
+          added.push({ key, name: file.name.slice(0, 180).replace(/[\u0000-\u001f\u007f]/g, '') });
+        }
+        const [updated] = await db.update(cases).set({
+          files: [...row.files, ...added],
+          version: row.version + 1,
+          updatedAt: new Date(),
+          updatedBy: actor,
+        }).where(and(eq(cases.id, id), eq(cases.version, row.version))).returning();
+        if (!updated) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de adjuntar más PDF.');
+        return json(detail(updated));
+      } catch (error) {
+        await Promise.allSettled(added.map(({ key }) => store.delete(key)));
+        throw error;
+      }
+    }
+    
     return json({ error: 'Ruta no encontrada.' }, 404);
   } catch (error) {
     console.error('Error en handler API:', error);
