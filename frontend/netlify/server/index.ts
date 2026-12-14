@@ -12,7 +12,7 @@ export const config: Config = { path: '/api/*' };
 
 const pdfLimit = 8 * 1024 * 1024;
 const sessionCookieName = 'lexaduana_session';
-const sessionMaxAgeSeconds = 60 * 60 * 24 * 60; // 60 días sin volver a pedir clic
+const sessionMaxAgeSeconds = 60 * 60 * 24 * 60; // 60 días de sesión activa
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const pdfStore = () => getStore({ name: 'customs-case-documents', consistency: 'strong' });
 const pdfPrefix = (id: string) => `${getContext().deploy.context === 'production' ? '' : 'nonproduction/'}${id}/`;
@@ -175,6 +175,36 @@ async function createCase(req: Request, actor: string) {
   }
 }
 
+function resolveAnalysisErrorMessage(error: unknown, alternate: boolean): string {
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const isOverloaded = /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(rawMessage);
+  const isModelNotFound = /404|NOT_FOUND|no longer available/i.test(rawMessage);
+
+  if (isOverloaded) {
+    return 'Los servidores de IA de Google presentan alta demanda temporal en este instante (503). Espera unos segundos y pulsa «Analizar PDF» nuevamente.';
+  }
+  if (isModelNotFound) {
+    return 'El modelo de IA configurado en GEMINI_MODEL no está disponible para esta cuenta. Verifica la variable GEMINI_MODEL en Netlify.';
+  }
+
+  if (alternate) {
+    return rawMessage === 'PROPUESTA_REPETIDA'
+      ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
+      : 'No se pudo generar una nueva propuesta con los PDF y las fuentes del dictamen. El escrito actual no cambió.';
+  }
+
+  const messages: Record<string, string> = {
+    ACTO_NO_IDENTIFICADO: 'No se identificó un acto aduanero legible. Verifica el PDF principal.',
+    NORMOGRAMA_NO_DISPONIBLE: 'No se pudo contrastar la normativa oficial. Reintenta más tarde.',
+    SIN_FUNDAMENTO_VERIFICABLE: 'No se obtuvieron citas verificables para este acto. No se generó un dictamen.',
+    DOCUMENTO_NO_DISPONIBLE: 'No se encontró uno de los PDF archivados.',
+  };
+
+  return Object.hasOwn(messages, rawMessage)
+    ? messages[rawMessage]
+    : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
+}
+
 function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate = false) {
   const encoder = new TextEncoder();
   let active = true;
@@ -211,21 +241,13 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         await persist(analysis.facts, analysis);
       } catch (error) {
         console.error('Error en analysisStream:', error);
-        const messages: Record<string, string> = {
-          ACTO_NO_IDENTIFICADO: 'No se identificó un acto aduanero legible. Verifica el PDF principal.',
-          NORMOGRAMA_NO_DISPONIBLE: 'No se pudo contrastar la normativa oficial. Reintenta más tarde.',
-          SIN_FUNDAMENTO_VERIFICABLE: 'No se obtuvieron citas verificables para este acto. No se generó un dictamen.',
-          DOCUMENTO_NO_DISPONIBLE: 'No se encontró uno de los PDF archivados.',
-        };
-        const message = alternate
-          ? error instanceof Error && error.message === 'PROPUESTA_REPETIDA'
-            ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
-            : 'No se pudo generar una nueva propuesta con los PDF y las fuentes del dictamen. El escrito actual no cambió.'
-          : error instanceof Error && Object.hasOwn(messages, error.message) ? messages[error.message] : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
+        const message = resolveAnalysisErrorMessage(error, alternate);
         if (facts && !row.analysis) {
           try { await persist(facts, null, `Se guardaron los datos del PDF. ${message}`); }
           catch { send({ error: message }); }
-        } else send({ error: message });
+        } else {
+          send({ error: message });
+        }
       } finally { clearInterval(heartbeat); if (active) controller.close(); }
     },
     cancel() { active = false; },
@@ -261,14 +283,14 @@ export default async function handler(req: Request) {
       throw new ApiError(403, 'Origen de la solicitud no autorizado.');
     }
 
-    // Rutas de sesión Google (sin contraseña)
+    // Rutas de inicio/verificación de sesión con Google (sin contraseña)
     if (resource === 'auth' && !action && !fileIndex) {
       return await handleAuth(req, id, url);
     }
 
     if (resource !== 'cases') return json({ error: 'Ruta no encontrada.' }, 404);
 
-    // CANDADO OBLIGATORIO: Solo bs.trade@cextacbusinessgroup.com pasa de aquí
+    // CANDADO PRIVADO: Solo bs.trade@cextacbusinessgroup.com tiene acceso
     const actor = verifySession(req);
     if (!actor) {
       return json({ error: 'Sesión requerida. Inicia sesión con tu cuenta autorizada de Google.' }, 401);
@@ -281,6 +303,7 @@ export default async function handler(req: Request) {
     const [row] = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
     if (!row) return json({ error: 'Expediente no encontrado.' }, 404);
     if (!action && req.method === 'GET') return json(detail(row));
+
     if (!action && req.method === 'PATCH') {
       const payload = await bounded(req, 256 * 1024);
       let data;
@@ -298,6 +321,7 @@ export default async function handler(req: Request) {
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
       return json(detail(updated));
     }
+
     if ((action === 'analysis' || action === 'word-proposal') && !fileIndex && req.method === 'POST') {
       const alternate = action === 'word-proposal';
       if (alternate && !row.analysis) throw new ApiError(409, 'Genera el dictamen antes de solicitar otra respuesta.');
@@ -308,6 +332,7 @@ export default async function handler(req: Request) {
       if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
       return analysisStream(row, actor, alternate);
     }
+
     if (action === 'pdf' && fileIndex && /^\d$/.test(fileIndex) && req.method === 'GET') {
       const file = row.files[Number(fileIndex)];
       const data = file ? await pdfStore().get(file.key, { type: 'arrayBuffer' }) : null;
@@ -316,16 +341,8 @@ export default async function handler(req: Request) {
       const disposition = `${inline ? 'inline' : 'attachment'}; filename="documento-${Number(fileIndex) + 1}.pdf"`;
       return new Response(data, { headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': disposition } });
     }
-    if (action === 'word' && !fileIndex && req.method === 'GET') {
-      const record = { ...defaultRecord, ...row.record };
-      if (!record.body.trim()) throw new ApiError(409, 'Guarda el cuerpo del escrito antes de descargarlo.');
-      const reviewed = record.reviewed && !letterReviewIssue(row.client, record);
-      const document = await makeLetter(row.client, { ...record, reviewed });
-      const filename = reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
-      return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
-    }
 
-if (action === 'pdfs' && !fileIndex && req.method === 'POST') {
+    if (action === 'pdfs' && !fileIndex && req.method === 'POST') {
       if (row.files.length >= 10) throw new ApiError(400, 'El expediente ya alcanzó el máximo de 10 documentos PDF.');
       const data = await bounded(req, pdfLimit + 32768);
       const form = await new Response(data, { headers: { 'Content-Type': req.headers.get('content-type') ?? '' } }).formData().catch(() => null);
@@ -361,7 +378,16 @@ if (action === 'pdfs' && !fileIndex && req.method === 'POST') {
         throw error;
       }
     }
-    
+
+    if (action === 'word' && !fileIndex && req.method === 'GET') {
+      const record = { ...defaultRecord, ...row.record };
+      if (!record.body.trim()) throw new ApiError(409, 'Guarda el cuerpo del escrito antes de descargarlo.');
+      const reviewed = record.reviewed && !letterReviewIssue(row.client, record);
+      const document = await makeLetter(row.client, { ...record, reviewed });
+      const filename = reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
+      return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
+    }
+
     return json({ error: 'Ruta no encontrada.' }, 404);
   } catch (error) {
     console.error('Error en handler API:', error);
