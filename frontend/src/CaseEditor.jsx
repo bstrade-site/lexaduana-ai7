@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, FileCheck2, FileText, Files, Scale, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Copy, Eye, FileCheck2, FileText, Files, Plus, Scale, Sparkles, Trash2, UploadCloud, X } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
 import { letterClipboardHtml, letterRecipient } from './letter-format.mjs';
 
 const tabs = [[Files, 'Ficha del expediente'], [Scale, 'Dictamen'], [FileCheck2, 'Respuesta Word']];
-const letterFields = new Set(['letterOffice', 'subject', 'signer', 'capacity', 'contact', 'body', 'attachments']);
-const editableFields = [...letterFields, 'responded', 'filed', 'radicado', 'outcome', 'reviewed'];
+const letterFields = new Set(['city', 'clientNit', 'letterOffice', 'subject', 'signer', 'signerId', 'capacity', 'contact', 'body', 'attachments']);
+const editableFields = [...letterFields, 'responded', 'filed', 'radicado', 'outcome', 'exclusions', 'reviewed'];
 
 function Label({title, hint, children}) {
   return <label>{title}{children}{hint && <small>{hint}</small>}</label>;
@@ -21,6 +21,23 @@ function formatDate(value) {
 
 function Datum({title, value, evidence}) {
   return <div><dt>{title}</dt><dd>{value || 'No identificado'}{evidence && <small>{evidence}</small>}</dd></div>;
+}
+
+function PdfPreviewModal({ caseId, index, name, close }) {
+  const dialog = useRef(null);
+  useEffect(() => { if (!dialog.current.open) dialog.current.showModal(); }, []);
+  const inlineUrl = `/api/cases/${caseId}/pdf/${index}?inline=1`;
+  const downloadUrl = `/api/cases/${caseId}/pdf/${index}`;
+  return <dialog ref={dialog} className="modal" style={{ maxWidth: '860px', width: '92vw' }} aria-label={`Vista previa de ${name}`} onCancel={(event) => { event.preventDefault(); close(); }}>
+    <div className="modal-head">
+      <h2>{name}</h2>
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <a className="button outline" href={downloadUrl} download><ArrowDownToLine size={15}/> Descargar</a>
+        <button type="button" className="icon-button" onClick={close} aria-label="Cerrar"><X size={20}/></button>
+      </div>
+    </div>
+    <iframe src={inlineUrl} title={name} style={{ width: '100%', height: '68vh', border: '1px solid #d6d0c4', borderRadius: '8px', background: '#fff' }}/>
+  </dialog>;
 }
 
 function Roadmap({roadmap, citations}) {
@@ -48,15 +65,23 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [copyNotice, setCopyNotice] = useState('');
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingExtra, setUploadingExtra] = useState(false);
+  const [extraDate, setExtraDate] = useState('');
+  const [previewPdf, setPreviewPdf] = useState(null);
   const [consent, setConsent] = useState(false);
   const [wordConsent, setWordConsent] = useState(false);
   const [showProposal, setShowProposal] = useState(false);
   const autoStarted = useRef(false);
   const bodyInput = useRef(null);
+  const extraInput = useRef(null);
   const analysis = entry.analysis;
   const facts = analysis?.facts;
-  const dirty = editableFields.some((key) => record[key] !== entry.record[key]);
-  const locked = saving || Boolean(progress);
+  const exclusions = Array.isArray(record.exclusions) ? record.exclusions : [];
+  const dirty = editableFields.some((key) => {
+    if (key === 'exclusions') return JSON.stringify(exclusions) !== JSON.stringify(entry.record.exclusions || []);
+    return record[key] !== entry.record[key];
+  });
+  const locked = saving || uploadingExtra || Boolean(progress);
   const matchesProposal = analysis && record.body === analysis.letter.slice(0, 30000) && record.subject === analysis.subject.slice(0, 250);
 
   function assign(patch, reset = true) {
@@ -67,6 +92,36 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   function field(key, title, props = {}) {
     const { hint, ...rest } = props;
     return <Label title={title} hint={hint}><input {...rest} disabled={locked} value={record[key] ?? ''} onChange={(event) => assign({ [key]: event.target.value })}/></Label>;
+  }
+  function addExclusionDate() {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(extraDate)) return;
+    if (!exclusions.includes(extraDate)) {
+      assign({ exclusions: [...exclusions, extraDate].sort() }, false);
+    }
+    setExtraDate('');
+  }
+  function removeExclusionDate(target) {
+    assign({ exclusions: exclusions.filter((d) => d !== target) }, false);
+  }
+  async function handleExtraPdfs(event) {
+    const selectedFiles = [...(event.target.files || [])];
+    event.target.value = '';
+    if (!selectedFiles.length) return;
+    setError('');
+    setNotice('');
+    setUploadingExtra(true);
+    try {
+      const form = new FormData();
+      for (const f of selectedFiles) form.append('pdf', f);
+      const next = await api(`/api/cases/${entry.id}/pdfs`, { method: 'POST', body: form });
+      setRecord(next.record);
+      updated(next);
+      setNotice('Documentos soporte agregados al expediente.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setUploadingExtra(false);
+    }
   }
   async function copyBody() {
     setCopyNotice('');
@@ -94,9 +149,10 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   async function save() {
     setSaving(true); setError(''); setNotice('');
     try {
+      const payloadRecord = Object.fromEntries(editableFields.map((key) => [key, key === 'exclusions' ? exclusions : record[key]]));
       const next = await api(`/api/cases/${entry.id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: entry.version, record: Object.fromEntries(editableFields.map((key) => [key, record[key]])) }),
+        body: JSON.stringify({ version: entry.version, record: payloadRecord }),
       });
       setRecord(next.record);
       updated(next); setNotice('Cambios guardados.');
@@ -152,14 +208,31 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           <Datum title="Tipo de acto" value={record.type}/>
           <Datum title="Dirección seccional o dependencia" value={record.office}/>
         </dl>
-        <div className="file-links">{entry.files.map((name, index) => <a href={`/api/cases/${entry.id}/pdf/${index}`} download key={index}><FileText size={19}/><span><small>{index === 0 ? 'ACTO PRINCIPAL' : `SOPORTE ${index}`}</small><strong>{name}</strong></span><ArrowDownToLine size={17}/></a>)}</div>
+        <div className="file-links">
+          {entry.files.map((name, index) => (
+            <div key={index} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" className="button outline" onClick={() => setPreviewPdf({ index, name })}>
+                <Eye size={16}/> Ver {index === 0 ? 'Acto principal' : `Soporte ${index}`}: {name}
+              </button>
+              <a className="text-button" href={`/api/cases/${entry.id}/pdf/${index}`} download><ArrowDownToLine size={15}/> Descargar</a>
+            </div>
+          ))}
+        </div>
+        {entry.files.length < 10 && (
+          <div style={{ marginTop: '14px' }}>
+            <input ref={extraInput} type="file" accept="application/pdf,.pdf" multiple style={{ display: 'none' }} onChange={handleExtraPdfs}/>
+            <button type="button" className="button outline" disabled={locked} onClick={() => extraInput.current?.click()}>
+              <Plus size={16}/> {uploadingExtra ? 'Subiendo soportes…' : 'Agregar PDF soporte al expediente'}
+            </button>
+          </div>
+        )}
       </Section>
       <Section icon={CalendarClock} title="Notificación y términos" subtitle="La fecha base se toma del evento acreditado que da inicio al término; no siempre coincide con la notificación.">
         <dl className="facts ficha-facts">
           <Datum title="Fecha de notificación" value={record.notificationDate && formatDate(record.notificationDate)} evidence={record.notificationEvidence || facts?.notificationEvidence}/>
           <Datum title="Modalidad" value={record.notificationMethod}/>
         </dl>
-        <p className="muted small">Los vencimientos son estimados: se cuentan días hábiles posteriores a la fecha base. Verifica la norma, los cierres y las suspensiones antes de actuar.</p>
+        <p className="muted small">Los vencimientos son estimados: se cuentan días hábiles posteriores a la fecha base descontando sábados, domingos y festivos oficiales de Colombia. Verifica la norma, los cierres y las suspensiones antes de actuar.</p>
         <div className="term-grid">{[['response', 'Término para responder'], ['authority', 'Término de la DIAN para decidir']].map(([prefix, title]) => <div className="term-box stack" key={prefix}>
           <h3>{title}</h3>
           <dl className="facts term-facts">
@@ -168,7 +241,26 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           </dl>
           <div className="term-result"><CalendarClock size={17}/><span>Vencimiento estimado <strong>{formatDate(entry.deadlines[prefix])}</strong></span></div>
         </div>)}</div>
-        {record.exclusions.length > 0 && <p className="muted small">Fechas inhábiles adicionales registradas: {record.exclusions.join(', ')}.</p>}
+        <div className="stack" style={{ marginTop: '14px' }}>
+          <label>
+            Fechas inhábiles adicionales / contingencias DIAN
+            <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+              <input type="date" disabled={locked} value={extraDate} onChange={(e) => setExtraDate(e.target.value)}/>
+              <button type="button" className="button outline" disabled={locked || !extraDate} onClick={addExclusionDate}>Agregar fecha inhábil</button>
+            </div>
+            <small>Usa este campo si hubo suspensión de términos o contingencia informática acreditada.</small>
+          </label>
+          {exclusions.length > 0 && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {exclusions.map((d) => (
+                <span key={d} className="subtle-box" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px' }}>
+                  {d}
+                  <button type="button" className="icon-button" disabled={locked} onClick={() => removeExclusionDate(d)} aria-label={`Quitar fecha ${d}`}><X size={13}/></button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </Section>
       <Section icon={Scale} title="Valor declarado de la mercancía" subtitle="Solo se muestra si el PDF lo identifica expresamente como valor declarado, no como avalúo o sanción.">
         <dl className="facts term-facts"><Datum title="Importe declarado" value={record.declared && record.currency && `${record.declared} ${record.currency}`} evidence={record.declaredEvidence}/></dl>
@@ -224,13 +316,21 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
         </div>}
       </div> : <p className="muted small">Genera el análisis desde Dictamen para crear propuestas de respuesta.</p>}
       <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Destinatario en Word" value={letterRecipient(record)}/></dl>
+      <div className="fields">
+        {field('city', 'Ciudad de expedición del escrito', { maxLength: 100, placeholder: 'Ej. Bogotá D.C.' })}
+        {field('clientNit', 'NIT del interesado (opcional)', { maxLength: 60, placeholder: 'Ej. 900.123.456-7' })}
+      </div>
       {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
         placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
       {field('subject', 'Asunto', { maxLength: 250 })}
       <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
       <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
       {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
-      <div className="fields">{field('signer', 'Nombre del firmante', { maxLength: 180 })}{field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}</div>
+      <div className="fields">
+        {field('signer', 'Nombre del firmante', { maxLength: 180 })}
+        {field('signerId', 'Cédula / T.P. (opcional)', { maxLength: 80, placeholder: 'Ej. C.C. ... / T.P. ...' })}
+        {field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}
+      </div>
       {field('contact', 'Datos de contacto para notificaciones', { maxLength: 350 })}
       <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} disabled={locked} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
       <label className="check-line"><input type="checkbox" checked={record.reviewed} disabled={locked} onChange={(event) => assign({ reviewed: event.target.checked })}/> He revisado la respuesta y sus fundamentos jurídicos. Apruebo la versión para firma.</label>
@@ -239,6 +339,6 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
         {dirty && record.body.trim() && <button type="button" className="button primary" disabled={locked} onClick={save}><Check size={17}/> {saving ? 'Guardando…' : 'Guardar para descargar'}</button>}
       </>}
     </Section>}
+    {previewPdf && <PdfPreviewModal caseId={entry.id} index={previewPdf.index} name={previewPdf.name} close={() => setPreviewPdf(null)}/>}
   </div>;
 }
-
