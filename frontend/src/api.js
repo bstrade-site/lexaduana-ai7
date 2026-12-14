@@ -2,7 +2,7 @@ async function request(path, options, fallback) {
   const response = await fetch(path, { ...options, credentials: 'same-origin' });
   const contentType = response.headers.get('content-type') ?? '';
   if (contentType.includes('text/html') && (response.status === 401 || response.status === 403 || response.redirected)) {
-    throw new Error('Netlify restringió el acceso al sitio. Recarga la página y, si se solicita, vuelve a iniciar sesión en Netlify antes de reintentar.');
+    throw new Error('Netlify restringió el acceso al sitio. Recarga la página y, si se solicita, vuelve a iniciar sesión antes de reintentar.');
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
@@ -16,9 +16,11 @@ export async function api(path, options = {}) {
   return response.json();
 }
 
-export async function readAnalysis(id, update, action = 'analysis', version) {
+export async function readAnalysis(id, update, action = 'analysis', version, extraPayload = {}) {
   const response = await request(`/api/cases/${id}/${action}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmProcessing: true, version }),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmProcessing: true, version, ...extraPayload }),
   }, 'No se pudo iniciar la solicitud.');
   if (!response.body || !response.headers.get('content-type')?.startsWith('application/x-ndjson')) throw new Error('El servicio de generación no está disponible.');
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
