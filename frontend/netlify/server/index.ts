@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getContext, type Config } from '@netlify/server';
 import { getStore } from '@netlify/blobs';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -11,19 +11,98 @@ import { deadlines, defaultRecord, letterReviewIssue, populateCase, recordUpdate
 export const config: Config = { path: '/api/*' };
 
 const pdfLimit = 8 * 1024 * 1024;
-const anonymousActor = 'anonymous';
+const sessionCookieName = 'lexaduana_session';
+const sessionMaxAgeSeconds = 60 * 60 * 24 * 60; // 60 días sin volver a pedir clic
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const pdfStore = () => getStore({ name: 'customs-case-documents', consistency: 'strong' });
 const pdfPrefix = (id: string) => `${getContext().deploy.context === 'production' ? '' : 'nonproduction/'}${id}/`;
 const clientKey = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
+const allowedEmail = () => (process.env.ALLOWED_EMAIL || 'bs.trade@cextacbusinessgroup.com').trim().toLowerCase();
+const googleClientId = () => (process.env.GOOGLE_CLIENT_ID || '').trim();
+const authSecret = () => (process.env.AUTH_SECRET || '').trim();
+
 class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-function json(data: unknown, status = 200) {
-  return Response.json(data, { status, headers });
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
+  return Response.json(data, { status, headers: { ...headers, ...extraHeaders } });
+}
+
+function signToken(payloadObj: { email: string; exp: number }) {
+  const secret = authSecret();
+  if (secret.length < 16) throw new ApiError(500, 'Falta configurar AUTH_SECRET (mínimo 16 caracteres) en Netlify.');
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySession(req: Request): string | null {
+  const secret = authSecret();
+  if (secret.length < 16) return null;
+  const cookieHeader = req.headers.get('cookie') ?? '';
+  const match = cookieHeader.split(';').map((c) => c.trim()).find((c) => c.startsWith(`${sessionCookieName}=`));
+  if (!match) return null;
+  const token = match.slice(sessionCookieName.length + 1);
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expected = createHmac('sha256', secret).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (typeof parsed?.email !== 'string' || typeof parsed?.exp !== 'number') return null;
+    if (Date.now() > parsed.exp) return null;
+    if (parsed.email.toLowerCase() !== allowedEmail()) return null;
+    return parsed.email.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+async function handleAuth(req: Request, action: string | undefined, url: URL) {
+  if (!action && req.method === 'GET') {
+    const email = verifySession(req);
+    return json({
+      authenticated: Boolean(email),
+      email,
+      googleClientId: googleClientId(),
+    });
+  }
+  if (action === 'google' && req.method === 'POST') {
+    const clientId = googleClientId();
+    if (!clientId) throw new ApiError(500, 'Falta configurar GOOGLE_CLIENT_ID en las variables de Netlify.');
+    const body = await bounded(req, 16384);
+    let credential = '';
+    try { credential = JSON.parse(body.toString('utf8'))?.credential ?? ''; } catch { throw new ApiError(400, 'Solicitud no válida.'); }
+    if (!credential) throw new ApiError(400, 'No se recibió la credencial de Google.');
+
+    const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`;
+    const googleRes = await fetch(verifyUrl, { signal: AbortSignal.timeout(10000) });
+    if (!googleRes.ok) throw new ApiError(401, 'Google no pudo validar la credencial. Intenta de nuevo.');
+    const info = await googleRes.json() as { aud?: string; email?: string; email_verified?: string | boolean };
+
+    if (info.aud !== clientId) throw new ApiError(401, 'El identificador de aplicación de Google no coincide.');
+    const email = (info.email || '').trim().toLowerCase();
+    const verified = info.email_verified === true || info.email_verified === 'true';
+    if (!verified || email !== allowedEmail()) {
+      throw new ApiError(403, `Acceso denegado. Esta plataforma es de uso exclusivo para ${allowedEmail()}.`);
+    }
+
+    const token = signToken({ email, exp: Date.now() + sessionMaxAgeSeconds * 1000 });
+    const secure = url.protocol === 'https:' ? '; Secure' : '';
+    const cookie = `${sessionCookieName}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${sessionMaxAgeSeconds}${secure}`;
+    return json({ authenticated: true, email }, 200, { 'Set-Cookie': cookie });
+  }
+  if (action === 'logout' && req.method === 'POST') {
+    const secure = url.protocol === 'https:' ? '; Secure' : '';
+    const cookie = `${sessionCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
+    return json({ authenticated: false }, 200, { 'Set-Cookie': cookie });
+  }
+  return json({ error: 'Ruta de autenticación no encontrada.' }, 404);
 }
 
 async function bounded(req: Request, limit: number) {
@@ -68,7 +147,7 @@ async function listCases(url: URL) {
   return json({ items: rows.slice(0, 50), more: rows.length > 50, totals });
 }
 
-async function createCase(req: Request) {
+async function createCase(req: Request, actor: string) {
   const data = await bounded(req, pdfLimit + 32768);
   const form = await new Response(data, { headers: { 'Content-Type': req.headers.get('content-type') ?? '' } }).formData().catch(() => null);
   const files = form?.getAll('pdf') ?? [];
@@ -88,7 +167,7 @@ async function createCase(req: Request) {
       await store.set(key, await file.arrayBuffer());
       stored.push({ key, name: file.name.slice(0, 180).replace(/[\u0000-\u001f\u007f]/g, '') });
     }
-    const [created] = await db.insert(cases).values({ id, client: '', clientKey: '', files: stored, record: defaultRecord, updatedBy: anonymousActor }).returning();
+    const [created] = await db.insert(cases).values({ id, client: '', clientKey: '', files: stored, record: defaultRecord, updatedBy: actor }).returning();
     return json(detail(created), 201);
   } catch (error) {
     await Promise.allSettled(stored.map(({key}) => store.delete(key)));
@@ -96,7 +175,7 @@ async function createCase(req: Request) {
   }
 }
 
-function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
+function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate = false) {
   const encoder = new TextEncoder();
   let active = true;
   return new Response(new ReadableStream({
@@ -107,7 +186,7 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
       let facts: Parameters<typeof populateCase>[2] | undefined;
       async function persist(extracted: Parameters<typeof populateCase>[2], analysis: Awaited<ReturnType<typeof analyze>> | null, warning?: string) {
         const { client, record } = populateCase(row.client, row.record, extracted, analysis);
-        const [updated] = await db.update(cases).set({ client, clientKey: clientKey(client), record, analysis, version: row.version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
+        const [updated] = await db.update(cases).set({ client, clientKey: clientKey(client), record, analysis, version: row.version + 1, updatedAt: new Date(), updatedBy: actor })
           .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
         if (!updated) send({ error: 'El expediente cambió durante el análisis. Ábrelo de nuevo antes de reintentar.' });
         else send({ result: { ...detail(updated), analysisWarning: warning } });
@@ -121,7 +200,7 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
         }));
         if (alternate) {
           const proposal = await generateAlternateLetter(row.analysis, files, (progress) => send({ progress }));
-          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
+          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: actor })
             .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
           if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
           else send({ result: detail(updated) });
@@ -131,6 +210,7 @@ function analysisStream(row: typeof cases.$inferSelect, alternate = false) {
         facts = undefined;
         await persist(analysis.facts, analysis);
       } catch (error) {
+        console.error('Error en analysisStream:', error);
         const messages: Record<string, string> = {
           ACTO_NO_IDENTIFICADO: 'No se identificó un acto aduanero legible. Verifica el PDF principal.',
           NORMOGRAMA_NO_DISPONIBLE: 'No se pudo contrastar la normativa oficial. Reintenta más tarde.',
@@ -175,13 +255,27 @@ export default async function handler(req: Request) {
     const url = new URL(req.url);
     const [, api, resource, id, action, fileIndex, ...rest] = url.pathname.split('/');
     if (api !== 'api' || rest.length) return json({ error: 'Ruta no encontrada.' }, 404);
-    if (resource !== 'cases') return json({ error: 'Ruta no encontrada.' }, 404);
+
     const origin = req.headers.get('origin');
     if (['POST', 'PATCH', 'DELETE'].includes(req.method) && origin !== null && origin !== url.origin) {
       throw new ApiError(403, 'Origen de la solicitud no autorizado.');
     }
+
+    // Rutas de sesión Google (sin contraseña)
+    if (resource === 'auth' && !action && !fileIndex) {
+      return await handleAuth(req, id, url);
+    }
+
+    if (resource !== 'cases') return json({ error: 'Ruta no encontrada.' }, 404);
+
+    // CANDADO OBLIGATORIO: Solo bs.trade@cextacbusinessgroup.com pasa de aquí
+    const actor = verifySession(req);
+    if (!actor) {
+      return json({ error: 'Sesión requerida. Inicia sesión con tu cuenta autorizada de Google.' }, 401);
+    }
+
     if (!id && req.method === 'GET') return await listCases(url);
-    if (!id && req.method === 'POST') return await createCase(req);
+    if (!id && req.method === 'POST') return await createCase(req, actor);
     if (!id || !uuid.test(id)) return json({ error: 'Expediente no encontrado.' }, 404);
     if (!action && !fileIndex && req.method === 'DELETE') return await deleteCase(req, id);
     const [row] = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
@@ -199,7 +293,7 @@ export default async function handler(req: Request) {
         const issue = letterReviewIssue(row.client, record);
         if (issue) throw new ApiError(400, issue);
       }
-      const [updated] = await db.update(cases).set({ record, version: version + 1, updatedAt: new Date(), updatedBy: anonymousActor })
+      const [updated] = await db.update(cases).set({ record, version: version + 1, updatedAt: new Date(), updatedBy: actor })
         .where(and(eq(cases.id, id), eq(cases.version, version))).returning();
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
       return json(detail(updated));
@@ -212,13 +306,15 @@ export default async function handler(req: Request) {
       try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
       if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento de los PDF y del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
       if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
-      return analysisStream(row, alternate);
+      return analysisStream(row, actor, alternate);
     }
     if (action === 'pdf' && fileIndex && /^\d$/.test(fileIndex) && req.method === 'GET') {
       const file = row.files[Number(fileIndex)];
       const data = file ? await pdfStore().get(file.key, { type: 'arrayBuffer' }) : null;
       if (!data) throw new ApiError(404, 'PDF no encontrado.');
-      return new Response(data, { headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="documento-${Number(fileIndex) + 1}.pdf"` } });
+      const inline = url.searchParams.get('inline') === '1';
+      const disposition = `${inline ? 'inline' : 'attachment'}; filename="documento-${Number(fileIndex) + 1}.pdf"`;
+      return new Response(data, { headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': disposition } });
     }
     if (action === 'word' && !fileIndex && req.method === 'GET') {
       const record = { ...defaultRecord, ...row.record };
@@ -230,6 +326,7 @@ export default async function handler(req: Request) {
     }
     return json({ error: 'Ruta no encontrada.' }, 404);
   } catch (error) {
+    console.error('Error en handler API:', error);
     if (error instanceof ApiError) return json({ error: error.message }, error.status);
     return json({ error: 'No fue posible completar la operación. Intenta nuevamente.' }, 500);
   }
