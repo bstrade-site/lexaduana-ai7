@@ -349,4 +349,153 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           {field('responded', 'Fecha de respuesta', { type: 'date' })}{field('filed', 'Fecha de radicación', { type: 'date' })}
           {field('radicado', 'Número de radicado', { maxLength: 120, placeholder: 'Número de confirmación DIAN' })}
         </div>
-        <Label title="Resolución o resultado del expediente"><textarea rows="4" value={record.outcome} disabled={locked} maxLength={10000} onChange={(event) => assign({ outcome
+        <Label title="Resolución o resultado del expediente"><textarea rows="4" value={record.outcome} disabled={locked} maxLength={10000} onChange={(event) => assign({ outcome: event.target.value })} placeholder="Decisión, fecha y referencias del resultado"/></Label>
+      </Section>
+
+      <Section icon={Trash2} title="Eliminar expediente" subtitle="Elimina este expediente, su dictamen, su respuesta y los PDF asociados.">
+        <button type="button" className="button danger-outline" disabled={locked} onClick={() => confirmDelete(dirty)}><Trash2 size={17}/> Eliminar expediente</button>
+      </Section>
+    </>}
+
+    {tab === 1 && <>
+      <Section icon={Sparkles} title={analysis ? 'Análisis documental y normativo' : 'Generar dictamen'} subtitle="La IA contrasta el acto con fuentes oficiales. El resultado necesita revisión jurídica.">
+        {!analysis && <p className="muted">Se identifican los hechos, las pruebas disponibles, el valor declarado y los términos que podrían aplicar según el tipo de acto y su régimen.</p>}
+        <label className="check-line"><input type="checkbox" checked={consent} disabled={locked} onChange={(event) => setConsent(event.target.checked)}/> Confirmo que el equipo está autorizado a procesar estos PDF con el proveedor de IA.</label>
+        <button className="button primary" onClick={run} disabled={locked || !consent || dirty}><Sparkles size={17}/> {analysis ? 'Volver a analizar' : 'Analizar PDF'}</button>
+      </Section>
+      {analysis && <>
+        <Section icon={FileText} title="Hallazgos del acto" subtitle="Contrasta los hechos extraídos con el PDF original.">
+          <dl className="facts"><div><dt>Acto</dt><dd>{facts.type}{facts.act ? ` · ${facts.act}` : ''}</dd></div><div><dt>Notificación detectada</dt><dd>{facts.notificationDate || 'Sin fecha acreditada'}{facts.notificationMethod ? ` · ${facts.notificationMethod}` : ''}<small>{facts.notificationEvidence}</small></dd></div><div><dt>Valor declarado</dt><dd>{facts.declared && facts.currency ? `${facts.declared} ${facts.currency}` : 'No identificado'}<small>{facts.declaredEvidence}</small></dd></div></dl>
+          <p className="prose">{facts.facts}</p>{facts.issues && <p className="subtle-box">{facts.issues}</p>}
+        </Section>
+        <Section icon={Scale} title="Dictamen para revisión" subtitle={`Fuentes consultadas el ${formatDate(analysis.checkedAt)}.`}>
+          {analysis.unavailable.length > 0 && <p className="alert">No se pudieron consultar: {analysis.unavailable.join(', ')}.</p>}
+          <p className="prose">{analysis.opinion}</p>
+          {analysis.missing.length > 0 && <><h3>Verificaciones pendientes</h3><ul className="checklist">{analysis.missing.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
+          <div className="term-grid">{[['Término del interesado', analysis.clientTerm], ['Término de la DIAN', analysis.authorityTerm]].map(([title, term]) => <div className="term-box" key={title}><h3>{title}</h3><p><strong>{term.days !== null ? `${term.days} ${term.unit}` : 'Pendiente de verificación'}</strong></p><p>{term.event}</p><p className="muted">{term.reasoning}</p></div>)}</div>
+          <h3>Fuentes oficiales citadas</h3><div className="source-list">{analysis.citations.map((source) => <a key={source.id} href={source.url} target="_blank" rel="noreferrer"><BookOpen size={18}/><span><strong>{source.name} · art. {source.article}</strong><small>{source.heading}</small></span><ArrowUpRight size={16}/></a>)}</div>
+        </Section>
+        {analysis.roadmap ? <Roadmap roadmap={analysis.roadmap} citations={analysis.citations}/> : <Section icon={CalendarClock} title="Hoja de ruta de defensa"><p className="muted">Este dictamen es anterior a la hoja de ruta. Vuelve a analizar el PDF para generarla y actualizar la ficha.</p></Section>}
+      </>}
+    </>}
+
+    {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la respuesta formal, no el dictamen interno.">
+      <div className="subtle-box instruction"><CircleAlert size={18}/><span>Antes de firmar, coteja la dependencia destinataria con el acto y revisa los hechos, las citas, los anexos y el canal de radicación. La aplicación no presenta el escrito.</span></div>
+      {analysis ? <div className="word-proposal stack">
+        <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar los PDF del expediente, el dictamen y la propuesta anterior con el proveedor de IA.</label>
+        <div className="action-row">
+          <button type="button" className="button outline" disabled={locked || !wordConsent} onClick={generateWord}><Sparkles size={16}/> Generar nueva Respuesta Word</button>
+          {!showProposal && <button type="button" className="button outline" disabled={locked || matchesProposal} onClick={() => setShowProposal(true)}>Ver propuesta disponible</button>}
+        </div>
+        {showProposal && <div className="stack">
+          <p><strong>Propuesta · {analysis.subject}</strong></p>
+          <p className="prose proposal-preview" tabIndex={0}>{analysis.letter}</p>
+          <p className="muted small">Al aplicar la propuesta, solo se reemplazan el asunto y el cuerpo. El destinatario, la firma y los anexos se conservan.</p>
+          <div className="action-row">
+            <button type="button" className="button primary" disabled={locked || matchesProposal} onClick={applyProposal}>Aplicar propuesta</button>
+            <button type="button" className="button outline" disabled={locked} onClick={() => setShowProposal(false)}>Cerrar vista previa</button>
+          </div>
+        </div>}
+      </div> : <p className="muted small">Genera el análisis desde Dictamen para crear propuestas de respuesta.</p>}
+      <dl className="facts ficha-facts"><Datum title="Número del acto" value={record.act}/><Datum title="Destinatario en Word" value={letterRecipient(record)}/></dl>
+      <div className="fields">
+        {field('city', 'Ciudad de expedición del escrito', { maxLength: 100, placeholder: 'Ej. Bogotá D.C.' })}
+        {field('clientNit', 'NIT del interesado (opcional)', { maxLength: 60, placeholder: 'Ej. 900.123.456-7' })}
+      </div>
+      {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
+        placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
+      {field('subject', 'Asunto', { maxLength: 250 })}
+      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
+      <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
+      {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
+      <div className="fields">
+        {field('signer', 'Nombre del firmante', { maxLength: 180 })}
+        {field('signerId', 'Cédula / T.P. (opcional)', { maxLength: 80, placeholder: 'Ej. C.C. ... / T.P. ...' })}
+        {field('capacity', 'Calidad en la que actúa', { maxLength: 200, placeholder: 'Ej. Representante legal' })}
+      </div>
+      {field('contact', 'Datos de contacto para notificaciones', { maxLength: 350 })}
+      <Label title="Anexos" hint="Relaciona los anexos que acompañarán el envío."><textarea rows="4" value={record.attachments} disabled={locked} maxLength={4000} onChange={(event) => assign({ attachments: event.target.value })}/></Label>
+      <label className="check-line"><input type="checkbox" checked={record.reviewed} disabled={locked} onChange={(event) => assign({ reviewed: event.target.checked })}/> He revisado la respuesta y sus fundamentos jurídicos. Apruebo la versión para firma.</label>
+      {entry.record.body.trim() && !dirty ? <a className="button primary" href={`/api/cases/${entry.id}/word`} download><ArrowDownToLine size={17}/> {entry.record.reviewed ? 'Descargar Respuesta Word (.docx)' : 'Descargar borrador Word (.docx)'}</a> : <>
+        <p className="muted small">Guarda el cuerpo del escrito para habilitar el vínculo de descarga (.docx).</p>
+        {dirty && record.body.trim() && <button type="button" className="button primary" disabled={locked} onClick={save}><Check size={17}/> {saving ? 'Guardando…' : 'Guardar para descargar'}</button>}
+      </>}
+    </Section>}
+
+    {tab === 3 && <>
+      <Section icon={GitBranch} title="Evaluación post-respuesta y árbol de escenarios" subtitle="Analiza el proceso general a partir de la objeción, recurso o solicitud preparada/radicada, el plazo de la DIAN y los caminos posibles.">
+        {!analysis ? (
+          <p className="muted">Primero genera el análisis del acto administrativo en la pestaña <strong>Dictamen</strong> para activar el seguimiento post-respuesta.</p>
+        ) : (
+          <div className="stack">
+            <div className="action-row">
+              <button type="button" className="button outline" disabled={locked} onClick={() => setSubmittedText(record.body || analysis.letter || '')}>
+                Cargar texto actual de Respuesta Word / Propuesta
+              </button>
+            </div>
+            <div className="fields">
+              <Label title="Fecha de presentación o radicación (real o proyectada)" hint="Permite proyectar el reloj de decisión de la DIAN o de suspensión en Procuraduría.">
+                <input type="date" disabled={locked} value={submittedDate} onChange={(e) => setSubmittedDate(e.target.value)}/>
+              </Label>
+            </div>
+            <Label title="Texto de la objeción, recurso o solicitud presentada / proyectada" hint="Puedes usar el borrador sugerido por el sistema o pegar el memorial definitivo que radicaste.">
+              <textarea rows="10" disabled={locked} maxLength={25000} value={submittedText} onChange={(e) => setSubmittedText(e.target.value)} placeholder="Pega aquí la respuesta, objeción, recurso de reconsideración o solicitud de conciliación…"/>
+            </Label>
+            <label className="check-line">
+              <input type="checkbox" checked={postConsent} disabled={locked} onChange={(e) => setPostConsent(e.target.checked)}/> Confirmo el procesamiento del escrito y del expediente para proyectar plazos y escenarios procesales.
+            </label>
+            <button type="button" className="button primary" disabled={locked || !postConsent || dirty || submittedText.trim().length < 30} onClick={runPostResponse}>
+              <Sparkles size={17}/> {postResponse ? 'Actualizar análisis de escenarios' : 'Analizar proceso general y escenarios'}
+            </button>
+            {dirty && <p className="unsaved">Guarda primero tus cambios pendientes arriba a la derecha antes de ejecutar esta evaluación.</p>}
+          </div>
+        )}
+      </Section>
+
+      {postResponse && (
+        <>
+          <Section icon={Scale} title="Diagnóstico procesal y control de términos" subtitle={`Evaluado el ${formatDate(postResponse.analyzedAt)}${postResponse.submittedDate ? ` · Fecha base del escrito: ${formatDate(postResponse.submittedDate)}` : ''}.`}>
+            <h3>Estado general del proceso frente al escrito</h3>
+            <p className="prose">{postResponse.stageSummary}</p>
+            <div className="term-grid" style={{ marginTop: '14px' }}>
+              <div className="term-box stack">
+                <h3>Plazo de la autoridad para decidir</h3>
+                <p>{postResponse.dianTermAnalysis}</p>
+              </div>
+              <div className="term-box stack">
+                <h3>Auditoría de Silencio Administrativo Positivo</h3>
+                <p>{postResponse.positiveSilenceCheck}</p>
+              </div>
+            </div>
+          </Section>
+
+          <Section icon={Compass} title="Caminos posibles que puede tomar el caso" subtitle="Rutas jurídicas y actuaciones recomendadas según la respuesta de la autoridad.">
+            <ol className="roadmap">
+              {postResponse.paths.map((item, idx) => (
+                <li key={idx}>
+                  <p className="roadmap-kicker">Escenario {String(idx + 1).padStart(2, '0')}</p>
+                  <h3>{item.scenario}</h3>
+                  <p className="muted">{item.likelihoodNote}</p>
+                  <p>{item.nextAction}</p>
+                  <dl>
+                    <div><dt>Plazo y entidad competente</dt><dd>{item.termAndEntity}</dd></div>
+                  </dl>
+                </li>
+              ))}
+            </ol>
+            {postResponse.urgentPrecautions?.length > 0 && (
+              <div style={{ marginTop: '16px' }}>
+                <h3>Precauciones urgentes de protección patrimonial</h3>
+                <ul className="checklist">
+                  {postResponse.urgentPrecautions.map((prec, idx) => <li key={idx}>{prec}</li>)}
+                </ul>
+              </div>
+            )}
+          </Section>
+        </>
+      )}
+    </>}
+
+    {previewPdf && <PdfPreviewModal caseId={entry.id} index={previewPdf.index} name={previewPdf.name} close={() => setPreviewPdf(null)}/>}
+  </div>;
+}
