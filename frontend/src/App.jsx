@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, FileCheck2, FileText, FolderClosed, LayoutDashboard, Lock, LogOut, Plus, Scale, Search, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, Compass, FileCheck2, FileText, FolderClosed, LayoutDashboard, Lock, LogOut, Plus, Scale, Search, Trash2, UploadCloud, Users, X } from 'lucide-react';
 import { CaseEditor } from './CaseEditor.jsx';
 import { api } from './api.js';
 
@@ -11,13 +11,20 @@ const references = [
   ['Decreto Ley 920 de 2023', 'Referencia histórica para revisar la transición', `${official}decreto_0920_2023.htm`],
 ];
 const panels = [
-  [LayoutDashboard, 'Resumen'], [FolderClosed, 'Expedientes'], [BookOpen, 'Fuentes normativas'],
+  [LayoutDashboard, 'Resumen'],
+  [FolderClosed, 'Expedientes'],
+  [Compass, 'Procedibilidad'],
+  [BookOpen, 'Fuentes normativas'],
 ];
 const metrics = [
   ['all', 'Expedientes', FolderClosed, 'Actos en la plataforma'], ['clients', 'Clientes', Users, 'Con expedientes registrados'],
   ['review', 'En revisión', FileCheck2, 'Dictámenes por revisar'], ['filed', 'Radicados', CalendarClock, 'Con radicado registrado'],
 ];
 const dateFormat = new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeZone: 'America/Bogota' });
+
+function formatLongDate(value) {
+  return value ? new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`)) : 'Ingresa fecha base para calcular';
+}
 
 function Modal({title, close, children}) {
   const dialog = useRef(null);
@@ -106,6 +113,177 @@ function GoogleGate({ clientId, onAuthenticated }) {
   );
 }
 
+function ProcedibilidadExplorer() {
+  const [catalogo, setCatalogo] = useState([]);
+  const [seccionales, setSeccionales] = useState([]);
+  const [processId, setProcessId] = useState('acta_aprehension_ordinaria');
+  const [seccionalId, setSeccionalId] = useState('cartagena');
+  const [notificationDate, setNotificationDate] = useState('');
+  const [responseFiledDate, setResponseFiledDate] = useState('');
+  const [filterText, setFilterText] = useState('');
+  const [resultado, setResultado] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    const params = new URLSearchParams({
+      processId,
+      seccionalId,
+      notificationDate,
+      responseFiledDate,
+    });
+    api(`/api/procedibilidad?${params.toString()}`)
+      .then((data) => {
+        if (!active) return;
+        setCatalogo(data.catalogo || []);
+        setSeccionales(data.seccionales || []);
+        setResultado(data.resultado || null);
+      })
+      .catch((err) => { if (active) setError(err.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [processId, seccionalId, notificationDate, responseFiledDate]);
+
+  const filteredCatalog = catalogo.filter((item) => {
+    if (!filterText.trim()) return true;
+    const q = filterText.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const target = `${item.nombre} ${item.actuacionSiguiente} ${item.etapaActual}`.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    return target.includes(q);
+  });
+
+  const proc = resultado?.proceso;
+  const sec = resultado?.seccional;
+  const fechas = resultado?.fechasCalculadas;
+
+  return (
+    <div className="stack">
+      <section className="panel editor-section">
+        <div className="editor-heading">
+          <span className="metric-icon"><Compass size={20}/></span>
+          <div>
+            <h2>Simulador de procedibilidad, plazos y competencia</h2>
+            <p>Selecciona el acto administrativo y la seccional para verificar la actuación siguiente, términos legales, silencio administrativo positivo y jurisdicción contenciosa.</p>
+          </div>
+        </div>
+        <div className="fields" style={{ marginTop: '12px' }}>
+          <label>
+            Filtrar por nombre de acto o etapa
+            <input type="search" placeholder="Ej. aprehensión, reconsideración, REA…" value={filterText} onChange={(e) => {
+              const val = e.target.value;
+              setFilterText(val);
+              const q = val.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+              const match = catalogo.find((c) => `${c.nombre} ${c.keywords?.join(' ') || ''}`.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().includes(q));
+              if (match) setProcessId(match.id);
+            }}/>
+          </label>
+          <label>
+            Acto administrativo DIAN
+            <select value={processId} onChange={(e) => setProcessId(e.target.value)} style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #d6d0c4', background: '#fff' }}>
+              {(filteredCatalog.length ? filteredCatalog : catalogo).map((item) => (
+                <option key={item.id} value={item.id}>{item.nombre}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Dirección Seccional DIAN
+            <select value={seccionalId} onChange={(e) => setSeccionalId(e.target.value)} style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #d6d0c4', background: '#fff' }}>
+              {seccionales.map((s) => (
+                <option key={s.id} value={s.id}>{s.nombre}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="fields" style={{ marginTop: '12px' }}>
+          <label>
+            Fecha en que quedó surtida la notificación (opcional)
+            <input type="date" value={notificationDate} onChange={(e) => setNotificationDate(e.target.value)}/>
+            <small>Recuerda verificar el diferimiento de 5 días en notificación electrónica (art. 104 Ley 2586 de 2026).</small>
+          </label>
+          <label>
+            Fecha de radicación de tu respuesta/recurso (opcional)
+            <input type="date" value={responseFiledDate} onChange={(e) => setResponseFiledDate(e.target.value)}/>
+            <small>Sirve para estimar el reloj máximo de decisión de la DIAN.</small>
+          </label>
+        </div>
+        {error && <p className="alert" role="alert" style={{ marginTop: '12px' }}>{error}</p>}
+      </section>
+
+      {proc && (
+        <>
+          <section className="panel editor-section">
+            <div className="editor-heading">
+              <span className="metric-icon"><Scale size={20}/></span>
+              <div>
+                <h2>Ruta procesal para: {proc.nombre}</h2>
+                <p>{loading ? 'Actualizando cálculo…' : proc.normaBase}</p>
+              </div>
+            </div>
+            <dl className="facts ficha-facts">
+              <div><dt>Etapa actual</dt><dd>{proc.etapaActual}</dd></div>
+              <div><dt>Actuación que sigue</dt><dd><strong>{proc.actuacionSiguiente}</strong></dd></div>
+              <div><dt>Requisito de procedibilidad</dt><dd>{proc.requisitoProcedibilidad}</dd></div>
+              <div><dt>Dependencia / Entidad destino</dt><dd>{proc.entidadDestino}</dd></div>
+            </dl>
+
+            <div className="term-grid" style={{ marginTop: '16px' }}>
+              <div className="term-box stack">
+                <h3>Plazo del interesado para actuar</h3>
+                <p><strong>{proc.usuarioPlazoTexto}</strong></p>
+                <div className="term-result">
+                  <CalendarClock size={17}/>
+                  <span>Vencimiento estimado: <strong>{formatLongDate(fechas?.vencimientoActuacionUsuario)}</strong></span>
+                </div>
+              </div>
+              <div className="term-box stack">
+                <h3>Plazo de la autoridad y Silencio Positivo</h3>
+                <p>{proc.dianPlazoTexto}</p>
+                {fechas?.vencimientoMaximoDianSilencioPositivo && (
+                  <div className="term-result">
+                    <CalendarClock size={17}/>
+                    <span>Límite estimado DIAN (sin pruebas): <strong>{formatLongDate(fechas.vencimientoMaximoDianSilencioPositivo)}</strong></span>
+                  </div>
+                )}
+                <p className="muted small" style={{ marginTop: '6px' }}>{proc.silencioPositivo}</p>
+              </div>
+            </div>
+          </section>
+
+          {sec && (
+            <section className="panel editor-section">
+              <div className="editor-heading">
+                <span className="metric-icon"><BookOpen size={20}/></span>
+                <div>
+                  <h2>Competencia territorial y canales: {sec.ciudad}</h2>
+                  <p>{sec.nombre}</p>
+                </div>
+              </div>
+              <dl className="facts ficha-facts">
+                <div><dt>Sede administrativa DIAN</dt><dd>{sec.sedeDian}</dd></div>
+                <div><dt>Conciliación Extrajudicial (Procuraduría)</dt><dd>{sec.procuraduria}</dd></div>
+                <div><dt>Buzón de traslado previo judicial DIAN</dt><dd><strong>{sec.buzonJudicialDian}</strong><small>Art. 101 Ley 2220 de 2022: enviar copia simultánea antes de radicar en Procuraduría o Demanda.</small></dd></div>
+                <div><dt>Contencioso Administrativo (1.ª instancia — menor cuantía)</dt><dd>{sec.contenciosoMenorCuantia}</dd></div>
+                <div><dt>Contencioso Administrativo (1.ª instancia — mayor cuantía)</dt><dd>{sec.contenciosoMayorCuantia}</dd></div>
+                <div><dt>Canal oficial de radicación judicial</dt><dd>{sec.canalJudicial}</dd></div>
+              </dl>
+              {proc.checklistEtapa?.length > 0 && (
+                <div style={{ marginTop: '16px' }}>
+                  <h3>Lista de verificación obligatoria en esta etapa</h3>
+                  <ul className="checklist">
+                    {proc.checklistEtapa.map((item, idx) => <li key={idx}>{item}</li>)}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Intake({ close, created }) {
   const [files, setFiles] = useState([]);
   const [error, setError] = useState('');
@@ -189,7 +367,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authState.authenticated) return;
+    if (!authState.authenticated || page === 'Procedibilidad') return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setLoading(true); setListError('');
@@ -200,7 +378,7 @@ export default function App() {
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }, 140);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [authState.authenticated, search, offset, reload]);
+  }, [authState.authenticated, page, search, offset, reload]);
 
   async function logout() {
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
@@ -253,14 +431,24 @@ export default function App() {
       <div className="content">
         {openError && <div className="alert" role="alert">{openError}</div>}
         {registryNotice && !selected && <p className="notice" role="status">{registryNotice}</p>}
-        {selected ? <CaseEditor key={selected.id} entry={selected} updated={updated} back={() => { setSelected(null); setReload((value) => value + 1); }} confirmDelete={(dirty) => setDeletion({ entry: selected, dirty })}/> : <>
+        {selected ? <CaseEditor key={selected.id} entry={selected} updated={updated} back={() => { setSelected(null); setReload((value) => value + 1); }} confirmDelete={(dirty) => setDeletion({ entry: selected, dirty })}/> : page === 'Procedibilidad' ? <>
+          <div className="page-head">
+            <div>
+              <div className="eyebrow"><i/> MATRIZ PROCESAL ADUANERA · COLOMBIA</div>
+              <h1>Procedibilidad y Términos</h1>
+              <p>Consulta la ruta legal, términos, silencio administrativo positivo y juez competente por tipo de acto y seccional.</p>
+            </div>
+            <button className="button primary" onClick={create}><Plus size={19}/> Nuevo expediente</button>
+          </div>
+          <ProcedibilidadExplorer/>
+        </> : <>
           <div className="page-head">
             <div><div className="eyebrow"><i/> GESTIÓN ADUANERA · COLOMBIA</div><h1>{page === 'Resumen' ? 'Panel de control' : 'Expedientes'}</h1><p>{page === 'Resumen' ? 'Gestiona actos, plazos y respuestas a la DIAN en un solo lugar.' : 'Consulta los actos registrados y encuentra su historial por cliente.'}</p></div>
             <button className="button primary" onClick={create}><Plus size={19}/> Nuevo expediente</button>
           </div>
           {page === 'Resumen' && <>
             <section className="hero" aria-labelledby="hero-title">
-              <div className="hero-art" aria-hidden="true"/><div className="hero-copy"><div className="hero-kicker"><span/> CEXTAC BUSINESS GROUP</div><h2 id="hero-title">Defensa aduanera<br/>con <em>criterio jurídico.</em></h2><p>Del acto administrativo a la respuesta formal. Analiza documentos, contrasta la normativa y prepara el escrito para la DIAN.</p><button className="button hero-action" onClick={() => navigate('Expedientes')}>Consultar expedientes <ArrowUpRight size={17}/></button></div>
+              <div className="hero-art" aria-hidden="true"/><div className="hero-copy"><div className="hero-kicker"><span/> CEXTAC BUSINESS GROUP</div><h2 id="hero-title">Defensa aduanera<br/>con <em>criterio jurídico.</em></h2><p>Del acto administrativo a la respuesta formal. Analiza documentos, contrasta la normativa y prepara el escrito para la DIAN.</p><div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}><button className="button hero-action" onClick={() => navigate('Expedientes')}>Consultar expedientes <ArrowUpRight size={17}/></button><button className="button hero-action" onClick={() => navigate('Procedibilidad')}>Ver procedibilidad y plazos <Compass size={17}/></button></div></div>
               <span className="hero-index" aria-hidden="true">CO <i/> DIAN</span>
             </section>
             <section aria-label="Indicadores de gestión" className="metrics">{metrics.map(([key, label, Icon, description]) => <div className="metric" key={key}><div className="metric-top"><span className="metric-icon"><Icon size={18}/></span><p>{label}</p></div><strong>{list?.totals[key] ?? '—'}</strong><small>{description}</small></div>)}</section>
@@ -281,6 +469,6 @@ export default function App() {
     {deletion && <DeleteCase {...deletion} close={() => setDeletion(null)} deleted={deleted}/>}
     {modal === 'new' && <Intake close={() => setModal('')} created={(entry) => { setModal(''); setPage('Expedientes'); setSelected({ ...entry, analyzeOnOpen: true }); setReload((value) => value + 1); }}/>}
     {modal === 'sources' && <Modal title="Fuentes normativas" close={() => setModal('')}><p className="muted">El análisis consulta el Normograma DIAN. Contrasta las citas y la vigencia aplicable al caso antes de firmar.</p><div className="source-list">{references.map(([title, summary, url]) => <a key={url} href={url} target="_blank" rel="noreferrer"><BookOpen size={19}/><span><strong>{title}</strong><small>{summary}</small></span><ArrowUpRight size={17}/></a>)}</div></Modal>}
-    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la hoja de ruta.</strong> Comprueba hechos, fuentes y fechas de cómputo.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><FileCheck2 size={18}/><span><strong>Deja constancia.</strong> Registra la respuesta, el radicado y la resolución del caso.</span></li></ol></Modal>}
+    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la procedibilidad.</strong> Comprueba hechos, fuentes, silencio administrativo y fechas de cómputo.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><Compass size={18}/><span><strong>Evalúa escenarios post-respuesta.</strong> Usa la cuarta pestaña del expediente para proyectar el reloj de la DIAN y los caminos siguientes.</span></li></ol></Modal>}
   </div>;
 }
