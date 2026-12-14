@@ -81,6 +81,7 @@ const pdfParts = (files) => files.flatMap(({name, bytes}, index) => [
 
 const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const compact = (value) => value.replace(/\s+/g, ' ').trim();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function decodeHtml(buffer, contentType = '') {
   const match = contentType.match(/charset=([^\s;]+)/i);
@@ -172,14 +173,11 @@ function relevant({ source, articles }, facts) {
   }).filter(({score}) => score > 0).sort((left, right) => right.score - left.score).slice(0, cap).map(({article}) => article);
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 async function generate(ai, schema, instruction, parts) {
   const responseJsonSchema = z.toJSONSchema(schema);
   delete responseJsonSchema.$schema;
 
   const primary = (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim();
-  // Cascada de modelos si el principal tiene congestión 503 o límite 429
   const candidates = [...new Set([
     primary,
     'gemini-3.5-flash-lite',
@@ -188,7 +186,6 @@ async function generate(ai, schema, instruction, parts) {
 
   let lastError;
   for (const model of candidates) {
-    // Hasta 2 intentos por modelo con pausa progresiva
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const response = await ai.models.generateContent({
@@ -211,15 +208,15 @@ async function generate(ai, schema, instruction, parts) {
         const isNotFound = status === 404 || /404|NOT_FOUND|no longer available/i.test(msg);
 
         if (isNotFound) {
-          console.warn(`Modelo ${model} no disponible (404). Pasando al siguiente respaldo...`);
-          break; // Salta de inmediato al siguiente modelo de la lista
+          console.warn(`Modelo ${model} no disponible (404). Probando respaldo...`);
+          break;
         }
         if (isTransient) {
-          console.warn(`Modelo ${model} saturado (intento ${attempt}/2). Reintentando...`);
+          console.warn(`Modelo ${model} con alta demanda (intento ${attempt}/2). Reintentando...`);
           if (attempt < 2) await sleep(2500 * attempt);
           continue;
         }
-        throw err; // Errores de esquema o permisos no se reintentan
+        throw err;
       }
     }
   }
