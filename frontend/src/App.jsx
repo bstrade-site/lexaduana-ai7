@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, FileCheck2, FileText, FolderClosed, Globe, LayoutDashboard, Plus, Scale, Search, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarClock, ChevronRight, CircleHelp, FileCheck2, FileText, FolderClosed, LayoutDashboard, Lock, LogOut, Plus, Scale, Search, Trash2, UploadCloud, Users, X } from 'lucide-react';
 import { CaseEditor } from './CaseEditor.jsx';
 import { api } from './api.js';
 
@@ -28,6 +28,84 @@ function Modal({title, close, children}) {
   </dialog>;
 }
 
+function GoogleGate({ clientId, onAuthenticated }) {
+  const btnRef = useRef(null);
+  const [error, setError] = useState('');
+  const [verifying, setVerifying] = useState(false);
+
+  useEffect(() => {
+    if (!clientId) return;
+    let cancelled = false;
+
+    function renderGoogleButton() {
+      if (cancelled || !window.google?.accounts?.id || !btnRef.current) return false;
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        auto_select: true,
+        callback: async (response) => {
+          setError('');
+          setVerifying(true);
+          try {
+            const session = await api('/api/auth/google', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ credential: response.credential }),
+            });
+            onAuthenticated(session.email);
+          } catch (failure) {
+            setError(failure.message);
+          } finally {
+            setVerifying(false);
+          }
+        },
+      });
+      window.google.accounts.id.renderButton(btnRef.current, {
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'pill',
+        locale: 'es',
+        width: 300,
+      });
+      return true;
+    }
+
+    if (!renderGoogleButton()) {
+      const timer = setInterval(() => {
+        if (renderGoogleButton()) clearInterval(timer);
+      }, 250);
+      return () => { cancelled = true; clearInterval(timer); };
+    }
+    return () => { cancelled = true; };
+  }, [clientId, onAuthenticated]);
+
+  return (
+    <div className="shell" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: '24px' }}>
+      <section className="panel" style={{ maxWidth: '440px', width: '100%', padding: '36px 32px', textAlign: 'center' }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: '16px' }} className="brand-icon">
+          <Scale size={28} strokeWidth={1.5}/>
+        </div>
+        <div className="eyebrow" style={{ justifyContent: 'center', marginBottom: '8px' }}><i/> CEXTAC BUSINESS GROUP</div>
+        <h1 style={{ fontSize: '1.5rem', marginBottom: '10px' }}>LexAduana Privado</h1>
+        <p className="muted" style={{ marginBottom: '24px' }}>
+          Acceso exclusivo sin contraseña mediante verificación de Google para la cuenta corporativa autorizada.
+        </p>
+        {!clientId ? (
+          <p className="alert" role="alert">
+            Falta configurar la variable <strong>GOOGLE_CLIENT_ID</strong> en el panel de Netlify.
+          </p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
+            <div ref={btnRef} style={{ minHeight: '44px' }}/>
+            {verifying && <p className="muted">Verificando identidad corporativa…</p>}
+          </div>
+        )}
+        {error && <p className="alert" role="alert" style={{ marginTop: '16px' }}>{error}</p>}
+      </section>
+    </div>
+  );
+}
+
 function Intake({ close, created }) {
   const [files, setFiles] = useState([]);
   const [error, setError] = useState('');
@@ -46,7 +124,7 @@ function Intake({ close, created }) {
   }
   return <Modal title="Nuevo expediente" close={() => { if (!busy) close(); }}>
     <p className="muted">Adjunta primero el acto principal y luego sus soportes. La ficha se completa a partir de los PDF.</p>
-    <p className="notice">Los expedientes y sus PDF son públicos. No adjuntes documentos confidenciales.</p>
+    <p className="notice">Bóveda privada activa: solo tu cuenta autorizada tiene acceso a estos expedientes y PDF.</p>
     <form className="stack" onSubmit={submit}>
       <label className="upload"><UploadCloud size={23}/><strong>Seleccionar archivos PDF</strong><span>Hasta 4 PDF · 8 MB en total</span><input type="file" accept="application/pdf,.pdf" multiple onChange={(event) => setFiles([...event.target.files])}/></label>
       {!!files.length && <ol className="file-preview">{files.map((file, index) => <li key={`${file.name}-${index}`}><FileText size={16}/><span>{index === 0 ? 'Acto principal' : `Soporte ${index}`}: {file.name}</span><button type="button" className="icon-button" aria-label={`Quitar ${file.name}`} onClick={() => setFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))}><X size={15}/></button></li>)}</ol>}
@@ -89,6 +167,7 @@ function DeleteCase({entry, dirty, close, deleted}) {
 }
 
 export default function App() {
+  const [authState, setAuthState] = useState({ checking: true, authenticated: false, email: null, googleClientId: '' });
   const [page, setPage] = useState('Resumen');
   const [modal, setModal] = useState('');
   const [search, setSearch] = useState('');
@@ -104,6 +183,13 @@ export default function App() {
   const [registryNotice, setRegistryNotice] = useState('');
 
   useEffect(() => {
+    api('/api/auth')
+      .then((data) => setAuthState({ checking: false, authenticated: data.authenticated, email: data.email, googleClientId: data.googleClientId || '' }))
+      .catch(() => setAuthState({ checking: false, authenticated: false, email: null, googleClientId: '' }));
+  }, []);
+
+  useEffect(() => {
+    if (!authState.authenticated) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setLoading(true); setListError('');
@@ -114,7 +200,23 @@ export default function App() {
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }, 140);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, offset, reload]);
+  }, [authState.authenticated, search, offset, reload]);
+
+  async function logout() {
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    if (window.google?.accounts?.id) window.google.accounts.id.disableAutoSelect();
+    setSelected(null);
+    setList(null);
+    setAuthState((prev) => ({ ...prev, authenticated: false, email: null }));
+  }
+
+  if (authState.checking) {
+    return <div className="shell" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}><p className="muted">Verificando sesión privada…</p></div>;
+  }
+
+  if (!authState.authenticated) {
+    return <GoogleGate clientId={authState.googleClientId} onAuthenticated={(email) => setAuthState((prev) => ({ ...prev, authenticated: true, email }))}/>;
+  }
 
   function create() { setModal('new'); }
   function navigate(label) {
@@ -141,11 +243,12 @@ export default function App() {
       <nav aria-label="Navegación principal">{panels.map(([Icon, label]) => <button key={label} className={`nav-item ${page === label ? 'current' : ''}`} onClick={() => navigate(label)} aria-current={page === label ? 'page' : undefined}><Icon size={18}/><span>{label}</span>{page === label && <ChevronRight className="nav-arrow" size={14}/>}</button>)}</nav>
       <div className="rail-bottom">
         <button className="nav-item" onClick={() => setModal('help')}><CircleHelp size={17}/><span>Guía de uso</span></button>
+        <button className="nav-item" onClick={logout}><LogOut size={17}/><span>Cerrar sesión</span></button>
       </div>
     </aside>
     <main>
       <header className="topbar"><div className="crumb"><span>Espacio de trabajo</span><ChevronRight size={14}/><strong>{page}</strong></div>
-        <span className="access-mark"><Globe size={15}/> Acceso público</span>
+        <span className="access-mark"><Lock size={14}/> {authState.email}</span>
       </header>
       <div className="content">
         {openError && <div className="alert" role="alert">{openError}</div>}
