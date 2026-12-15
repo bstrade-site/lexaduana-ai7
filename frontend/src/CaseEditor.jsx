@@ -62,7 +62,7 @@ function Roadmap({roadmap, citations}) {
   </Section>;
 }
 
-function ProcedibilidadCard({ procedibilidad }) {
+function ProcedibilidadCard({ caseId, procedibilidad }) {
   if (!procedibilidad?.proceso) return null;
   const { proceso: proc, seccional: sec, fechasCalculadas: fechas } = procedibilidad;
   return (
@@ -97,6 +97,11 @@ function ProcedibilidadCard({ procedibilidad }) {
           <Datum title="Tribunal Contencioso (mayor cuantía)" value={sec.contenciosoMayorCuantia}/>
         </dl>
       )}
+      <div style={{ marginTop: '16px' }}>
+        <a className="button outline" href={`/api/cases/${caseId}/procedibilidad-pdf`} download>
+          <ArrowDownToLine size={16}/> Descargar PDF de Procedibilidad y Términos
+        </a>
+      </div>
     </Section>
   );
 }
@@ -302,7 +307,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
         )}
       </Section>
 
-      <ProcedibilidadCard procedibilidad={entry.procedibilidad}/>
+      <ProcedibilidadCard caseId={entry.id} procedibilidad={entry.procedibilidad}/>
 
       <Section icon={CalendarClock} title="Notificación y términos extraídos del acto" subtitle="La fecha base se toma del evento acreditado que da inicio al término; no siempre coincide con la notificación.">
         <dl className="facts ficha-facts">
