@@ -7,6 +7,7 @@ import { cases } from '../../db/schema.js';
 import { analyze, analyzePostResponse, generateAlternateLetter } from './analysis.mjs';
 import { makeLetter } from './letter.mjs';
 import { CATALOGO_PROCESOS, SECCIONALES_DIAN, computeProcedibilidad } from './procedibilidad.mjs';
+import { makeProcedibilidadPdf } from './procedibilidad-pdf.mjs';
 import { deadlines, defaultRecord, letterReviewIssue, populateCase, recordUpdate } from './rules.mjs';
 
 export const config: Config = { path: '/api/*' };
@@ -358,17 +359,33 @@ export default async function handler(req: Request) {
       return json({ error: 'Sesión requerida. Inicia sesión con tu cuenta autorizada de Google.' }, 401);
     }
 
-    // Nuevo Módulo Global de Consulta de Procedibilidad Aduanera
-    if (resource === 'procedibilidad' && !id && req.method === 'GET') {
+    // Módulo Global de Consulta y PDF de Procedibilidad Aduanera
+    if (resource === 'procedibilidad' && !action && !fileIndex && req.method === 'GET') {
       const processId = url.searchParams.get('processId') || '';
       const seccionalId = url.searchParams.get('seccionalId') || 'cartagena';
       const notificationDate = url.searchParams.get('notificationDate') || '';
       const responseFiledDate = url.searchParams.get('responseFiledDate') || '';
-      return json({
-        catalogo: CATALOGO_PROCESOS,
-        seccionales: SECCIONALES_DIAN,
-        resultado: computeProcedibilidad({ processId, seccionalId, notificationDate, responseFiledDate }),
-      });
+      const resultado = computeProcedibilidad({ processId, seccionalId, notificationDate, responseFiledDate });
+
+      if (!id) {
+        return json({
+          catalogo: CATALOGO_PROCESOS,
+          seccionales: SECCIONALES_DIAN,
+          resultado,
+        });
+      }
+      if (id === 'pdf') {
+        const pdfBytes = makeProcedibilidadPdf({ resultado });
+        const slug = (resultado.proceso?.id || 'general').replace(/[^a-z0-9_-]/gi, '-');
+        return new Response(new Uint8Array(pdfBytes), {
+          headers: {
+            ...headers,
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="Procedibilidad-Terminos-${slug}.pdf"`,
+          },
+        });
+      }
+      return json({ error: 'Ruta no encontrada.' }, 404);
     }
 
     if (resource !== 'cases') return json({ error: 'Ruta no encontrada.' }, 404);
@@ -410,7 +427,6 @@ export default async function handler(req: Request) {
       return analysisStream(row, actor, alternate);
     }
 
-    // Nuevo Módulo de Seguimiento Post-Respuesta y Árbol de Escenarios
     if (action === 'post-response' && !fileIndex && req.method === 'POST') {
       if (!row.analysis) throw new ApiError(409, 'Analiza primero el acto principal antes de evaluar los escenarios post-respuesta.');
       const data = await bounded(req, 128 * 1024);
@@ -422,6 +438,37 @@ export default async function handler(req: Request) {
       if (submittedText.length < 30) throw new ApiError(400, 'Ingresa o genera primero el texto de la objeción, respuesta o actuación presentada.');
       const submittedDate = String(input.submittedDate || '').trim();
       return postResponseStream(row, actor, submittedText, submittedDate);
+    }
+
+    // Descarga PDF de Procedibilidad y Términos personalizado para el expediente
+    if (action === 'procedibilidad-pdf' && !fileIndex && req.method === 'GET') {
+      const record = { ...defaultRecord, ...row.record };
+      const resultado = computeProcedibilidad({
+        actType: record.type,
+        notificationDate: record.notificationDate || record.responseBase,
+        responseFiledDate: record.filed || record.responded,
+        office: record.office,
+        exclusions: Array.isArray(record.exclusions) ? record.exclusions : [],
+      });
+      const pdfBytes = makeProcedibilidadPdf({
+        resultado,
+        caseContext: {
+          client: row.client,
+          clientNit: record.clientNit,
+          act: record.act,
+          type: record.type,
+          office: record.office,
+          filed: record.filed,
+          radicado: record.radicado,
+        },
+      });
+      return new Response(new Uint8Array(pdfBytes), {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="Procedibilidad-Terminos-Expediente.pdf"',
+        },
+      });
     }
 
     if (action === 'pdf' && fileIndex && /^\d$/.test(fileIndex) && req.method === 'GET') {
