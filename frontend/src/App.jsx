@@ -125,17 +125,18 @@ function ProcedibilidadExplorer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const queryString = new URLSearchParams({
+    processId,
+    seccionalId,
+    notificationDate,
+    responseFiledDate,
+  }).toString();
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    const params = new URLSearchParams({
-      processId,
-      seccionalId,
-      notificationDate,
-      responseFiledDate,
-    });
-    api(`/api/procedibilidad?${params.toString()}`)
+    api(`/api/procedibilidad?${queryString}`)
       .then((data) => {
         if (!active) return;
         setCatalogo(data.catalogo || []);
@@ -145,7 +146,7 @@ function ProcedibilidadExplorer() {
       .catch((err) => { if (active) setError(err.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [processId, seccionalId, notificationDate, responseFiledDate]);
+  }, [queryString]);
 
   const filteredCatalog = catalogo.filter((item) => {
     if (!filterText.trim()) return true;
@@ -157,16 +158,22 @@ function ProcedibilidadExplorer() {
   const proc = resultado?.proceso;
   const sec = resultado?.seccional;
   const fechas = resultado?.fechasCalculadas;
+  const pdfUrl = `/api/procedibilidad/pdf?${queryString}`;
 
   return (
     <div className="stack">
       <section className="panel editor-section">
-        <div className="editor-heading">
-          <span className="metric-icon"><Compass size={20}/></span>
-          <div>
-            <h2>Simulador de procedibilidad, plazos y competencia</h2>
-            <p>Selecciona el acto administrativo y la seccional para verificar la actuación siguiente, términos legales, silencio administrativo positivo y jurisdicción contenciosa.</p>
+        <div className="editor-heading" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+          <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
+            <span className="metric-icon"><Compass size={20}/></span>
+            <div>
+              <h2>Simulador de procedibilidad, plazos y competencia</h2>
+              <p>Selecciona el acto administrativo y la seccional para verificar la actuación siguiente, términos legales, silencio administrativo positivo y jurisdicción contenciosa.</p>
+            </div>
           </div>
+          <a className="button primary" href={pdfUrl} download>
+            <ArrowDownToLine size={17}/> Descargar PDF de Procedibilidad y Términos
+          </a>
         </div>
         <div className="fields" style={{ marginTop: '12px' }}>
           <label>
@@ -276,6 +283,11 @@ function ProcedibilidadExplorer() {
                   </ul>
                 </div>
               )}
+              <div style={{ marginTop: '18px' }}>
+                <a className="button outline" href={pdfUrl} download>
+                  <ArrowDownToLine size={16}/> Descargar informe en PDF
+                </a>
+              </div>
             </section>
           )}
         </>
@@ -436,7 +448,7 @@ export default function App() {
             <div>
               <div className="eyebrow"><i/> MATRIZ PROCESAL ADUANERA · COLOMBIA</div>
               <h1>Procedibilidad y Términos</h1>
-              <p>Consulta la ruta legal, términos, silencio administrativo positivo y juez competente por tipo de acto y seccional.</p>
+              <p>Consulta y descarga en PDF la ruta legal, términos, silencio administrativo positivo y juez competente por tipo de acto y seccional.</p>
             </div>
             <button className="button primary" onClick={create}><Plus size={19}/> Nuevo expediente</button>
           </div>
@@ -469,6 +481,6 @@ export default function App() {
     {deletion && <DeleteCase {...deletion} close={() => setDeletion(null)} deleted={deleted}/>}
     {modal === 'new' && <Intake close={() => setModal('')} created={(entry) => { setModal(''); setPage('Expedientes'); setSelected({ ...entry, analyzeOnOpen: true }); setReload((value) => value + 1); }}/>}
     {modal === 'sources' && <Modal title="Fuentes normativas" close={() => setModal('')}><p className="muted">El análisis consulta el Normograma DIAN. Contrasta las citas y la vigencia aplicable al caso antes de firmar.</p><div className="source-list">{references.map(([title, summary, url]) => <a key={url} href={url} target="_blank" rel="noreferrer"><BookOpen size={19}/><span><strong>{title}</strong><small>{summary}</small></span><ArrowUpRight size={17}/></a>)}</div></Modal>}
-    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la procedibilidad.</strong> Comprueba hechos, fuentes, silencio administrativo y fechas de cómputo.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><Compass size={18}/><span><strong>Evalúa escenarios post-respuesta.</strong> Usa la cuarta pestaña del expediente para proyectar el reloj de la DIAN y los caminos siguientes.</span></li></ol></Modal>}
+    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la procedibilidad.</strong> Comprueba hechos, fuentes, silencio administrativo y descarga el PDF de términos.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><Compass size={18}/><span><strong>Evalúa escenarios post-respuesta.</strong> Usa la cuarta pestaña del expediente para proyectar el reloj de la DIAN y los caminos siguientes.</span></li></ol></Modal>}
   </div>;
 }
