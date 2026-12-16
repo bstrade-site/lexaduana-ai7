@@ -135,7 +135,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     return record[key] !== entry.record[key];
   });
   const locked = saving || uploadingExtra || Boolean(progress);
-  const matchesProposal = analysis && record.body === analysis.letter.slice(0, 30000) && record.subject === analysis.subject.slice(0, 250);
+  const matchesProposal = analysis && record.body === analysis.letter.slice(0, 60000) && record.subject === analysis.subject.slice(0, 250);
 
   function assign(patch, reset = true) {
     setRecord((current) => ({ ...current, ...patch, ...(reset && Object.keys(patch).some((key) => letterFields.has(key) && patch[key] !== current[key]) ? { reviewed: false } : {}) }));
@@ -255,8 +255,8 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   }
 
   function applyProposal() {
-    assign({ body: analysis.letter.slice(0, 30000), subject: analysis.subject.slice(0, 250) });
-    setSubmittedText(analysis.letter.slice(0, 30000));
+    assign({ body: analysis.letter.slice(0, 60000), subject: analysis.subject.slice(0, 250) });
+    setSubmittedText(analysis.letter.slice(0, 60000));
     setShowProposal(false);
     setNotice('Propuesta aplicada al editor. Guarda los cambios para descargarla.');
   }
@@ -410,7 +410,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
         placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
       {field('subject', 'Asunto', { maxLength: 250 })}
-      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={30000} onChange={(event) => assign({ body: event.target.value })}/></Label>
+      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={60000} onChange={(event) => assign({ body: event.target.value })}/></Label>
       <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
       {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
       <div className="fields">
