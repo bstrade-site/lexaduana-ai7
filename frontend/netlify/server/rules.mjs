@@ -8,7 +8,7 @@ const days = z.number().int().min(1).max(365).nullable();
 const exclusionsArray = z.array(text(10).refine((value) => validDate(value), 'Fecha inhábil no válida.')).max(120);
 
 export const defaultRecord = {
-  act: '', type: '', notificationDate: '', notificationMethod: '', responseBase: '', responseDays: null,
+  act: '', type: '', processId: '', notificationDate: '', notificationMethod: '', responseBase: '', responseDays: null,
   responseRule: '', authorityBase: '', authorityDays: null, authorityRule: '', exclusions: [],
   clientEvidence: '', notificationEvidence: '', responseBaseEvidence: '', authorityBaseEvidence: '',
   responded: '', filed: '', radicado: '', declared: '', currency: '', declaredEvidence: '', outcome: '',
@@ -17,6 +17,7 @@ export const defaultRecord = {
 };
 
 const recordSchema = z.object({
+  processId: text(80).optional(),
   responded: date, filed: date, radicado: text(120),
   outcome: text(10000), city: text(100).optional(), clientNit: text(60).optional(),
   letterOffice: text(240).optional(), subject: text(250), signer: text(180),
