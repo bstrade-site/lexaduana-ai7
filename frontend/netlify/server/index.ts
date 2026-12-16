@@ -196,8 +196,38 @@ async function createCase(req: Request, actor: string) {
 
 function resolveAnalysisErrorMessage(error: unknown, alternate: boolean): string {
   const rawMessage = error instanceof Error ? error.message : String(error ?? '');
-  const isOverloaded = /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(rawMessage);
+  const isOverloaded = /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|overloaded/i.test(rawMessage);
   const isModelNotFound = /404|NOT_FOUND|no longer available/i.test(rawMessage);
+  const isTimeout = /timeout|timed out|deadline|AbortError/i.test(rawMessage);
+
+  if (isOverloaded) {
+    return 'Los servidores de IA presentan alta demanda temporal en este instante (503/429). Espera 15 segundos y pulsa «Analizar PDF» nuevamente.';
+  }
+  if (isModelNotFound) {
+    return 'El modelo configurado en GEMINI_MODEL no está habilitado para esta cuenta. Elimina o corrige GEMINI_MODEL en Netlify para activar la rotación automática.';
+  }
+  if (isTimeout) {
+    return 'El análisis superó el tiempo máximo de respuesta por la extensión de los documentos. Pulsa «Analizar PDF» nuevamente (la caché del Normograma acelerará el segundo intento).';
+  }
+
+  if (alternate) {
+    return rawMessage === 'PROPUESTA_REPETIDA'
+      ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
+      : `No se pudo generar una nueva propuesta (${rawMessage.slice(0, 140)}). El escrito actual no cambió.`;
+  }
+
+  const messages: Record<string, string> = {
+    ACTO_NO_IDENTIFICADO: 'No se identificó un acto aduanero legible. Verifica el PDF principal.',
+    NORMOGRAMA_NO_DISPONIBLE: 'No se pudo contrastar la normativa oficial. Reintenta más tarde.',
+    SIN_FUNDAMENTO_VERIFICABLE: 'No se obtuvieron citas verificables para este acto. No se generó un dictamen.',
+    DOCUMENTO_NO_DISPONIBLE: 'No se encontró uno de los PDF archivados.',
+    RESPUESTA_INCOMPLETA: 'El modelo devolvió un borrador incompleto. Reintenta para regenerarlo.',
+  };
+
+  if (Object.hasOwn(messages, rawMessage)) return messages[rawMessage];
+  const brief = rawMessage.replace(/\s+/g, ' ').slice(0, 160);
+  return `No se completó el análisis (${brief || 'error inesperado'}). El expediente y sus PDF siguen guardados.`;
+}
 
   if (isOverloaded) {
     return 'Los servidores de IA de Google presentan alta demanda temporal en este instante (503). Espera unos segundos y vuelve a intentarlo.';
