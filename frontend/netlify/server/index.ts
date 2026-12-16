@@ -26,7 +26,9 @@ const googleClientId = () => (process.env.GOOGLE_CLIENT_ID || '').trim();
 const authSecret = () => (process.env.AUTH_SECRET || '').trim();
 
 class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string) {
+    super(message);
+  }
 }
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
@@ -79,7 +81,11 @@ async function handleAuth(req: Request, action: string | undefined, url: URL) {
     if (!clientId) throw new ApiError(500, 'Falta configurar GOOGLE_CLIENT_ID en las variables de Netlify.');
     const body = await bounded(req, 16384);
     let credential = '';
-    try { credential = JSON.parse(body.toString('utf8'))?.credential ?? ''; } catch { throw new ApiError(400, 'Solicitud no válida.'); }
+    try {
+      credential = JSON.parse(body.toString('utf8'))?.credential ?? '';
+    } catch {
+      throw new ApiError(400, 'Solicitud no válida.');
+    }
     if (!credential) throw new ApiError(400, 'No se recibió la credencial de Google.');
 
     const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`;
@@ -118,10 +124,15 @@ async function bounded(req: Request, limit: number) {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > limit) { await reader.cancel(); throw new ApiError(413, 'La solicitud supera el tamaño permitido.'); }
+      if (length > limit) {
+        await reader.cancel();
+        throw new ApiError(413, 'La solicitud supera el tamaño permitido.');
+      }
       chunks.push(value);
     }
-  } finally { reader.releaseLock(); }
+  } finally {
+    reader.releaseLock();
+  }
   return Buffer.concat(chunks, length);
 }
 
@@ -139,7 +150,7 @@ function detail(row: typeof cases.$inferSelect) {
     id: row.id,
     client: row.client,
     version: row.version,
-    files: row.files.map(({name}) => name),
+    files: row.files.map(({ name }) => name),
     record,
     analysis: row.analysis,
     deadlines: deadlines(record),
@@ -153,12 +164,19 @@ async function listCases(url: URL) {
   const offset = Math.min(50000, Math.max(0, Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0));
   const filter = search ? sql`(strpos(${cases.clientKey}, ${search}) > 0 or strpos(lower(${cases.record}->>'act'), ${search}) > 0)` : undefined;
   const [rows, [totals]] = await Promise.all([
-    db.select({ id: cases.id, client: cases.client, updatedAt: cases.updatedAt,
-      act: sql<string>`${cases.record}->>'act'`, type: sql<string>`${cases.record}->>'type'`,
-      filed: sql<string>`${cases.record}->>'filed'`, reviewed: sql<string>`${cases.record}->>'reviewed'`,
+    db.select({
+      id: cases.id,
+      client: cases.client,
+      updatedAt: cases.updatedAt,
+      act: sql<string>`${cases.record}->>'act'`,
+      type: sql<string>`${cases.record}->>'type'`,
+      filed: sql<string>`${cases.record}->>'filed'`,
+      reviewed: sql<string>`${cases.record}->>'reviewed'`,
       analyzed: sql<boolean>`${cases.analysis} is not null`,
     }).from(cases).where(filter).orderBy(desc(cases.updatedAt), desc(cases.id)).offset(offset).limit(51),
-    db.select({ all: sql<number>`count(*)::int`, clients: sql<number>`count(distinct nullif(${cases.clientKey}, ''))::int`,
+    db.select({
+      all: sql<number>`count(*)::int`,
+      clients: sql<number>`count(distinct nullif(${cases.clientKey}, ''))::int`,
       filed: sql<number>`(count(*) filter (where ${cases.record}->>'filed' <> ''))::int`,
       review: sql<number>`(count(*) filter (where ${cases.analysis} is not null and ${cases.record}->>'reviewed' = 'false' and ${cases.record}->>'filed' = ''))::int`,
     }).from(cases),
@@ -189,7 +207,7 @@ async function createCase(req: Request, actor: string) {
     const [created] = await db.insert(cases).values({ id, client: '', clientKey: '', files: stored, record: defaultRecord, updatedBy: actor }).returning();
     return json(detail(created), 201);
   } catch (error) {
-    await Promise.allSettled(stored.map(({key}) => store.delete(key)));
+    await Promise.allSettled(stored.map(({ key }) => store.delete(key)));
     throw error;
   }
 }
@@ -229,60 +247,50 @@ function resolveAnalysisErrorMessage(error: unknown, alternate: boolean): string
   return `No se completó el análisis (${brief || 'error inesperado'}). El expediente y sus PDF siguen guardados.`;
 }
 
-  if (isOverloaded) {
-    return 'Los servidores de IA de Google presentan alta demanda temporal en este instante (503). Espera unos segundos y vuelve a intentarlo.';
-  }
-  if (isModelNotFound) {
-    return 'El modelo de IA configurado en GEMINI_MODEL no está disponible para esta cuenta. Verifica la variable GEMINI_MODEL en Netlify.';
-  }
-
-  if (alternate) {
-    return rawMessage === 'PROPUESTA_REPETIDA'
-      ? 'La propuesta obtenida repite la anterior. Reintenta para obtener otra redacción.'
-      : 'No se pudo generar una nueva propuesta con los PDF y las fuentes del dictamen. El escrito actual no cambió.';
-  }
-
-  const messages: Record<string, string> = {
-    ACTO_NO_IDENTIFICADO: 'No se identificó un acto aduanero legible. Verifica el PDF principal.',
-    NORMOGRAMA_NO_DISPONIBLE: 'No se pudo contrastar la normativa oficial. Reintenta más tarde.',
-    SIN_FUNDAMENTO_VERIFICABLE: 'No se obtuvieron citas verificables para este acto. No se generó un dictamen.',
-    DOCUMENTO_NO_DISPONIBLE: 'No se encontró uno de los PDF archivados.',
-  };
-
-  return Object.hasOwn(messages, rawMessage)
-    ? messages[rawMessage]
-    : 'No se completó el análisis. El expediente y sus PDF siguen guardados.';
-}
-
 function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate = false) {
   const encoder = new TextEncoder();
   let active = true;
   return new Response(new ReadableStream({
     async start(controller) {
-      const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
+      const send = (event: unknown) => {
+        if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       send({ progress: 'Cargando los PDF del expediente…' });
       const heartbeat = setInterval(() => send({}), 8000);
       let facts: Parameters<typeof populateCase>[2] | undefined;
+
       async function persist(extracted: Parameters<typeof populateCase>[2], analysis: Awaited<ReturnType<typeof analyze>> | null, warning?: string) {
         const { client, record } = populateCase(row.client, row.record, extracted, analysis);
         const existingPost = (row.analysis as Record<string, unknown> | null)?.postResponse;
         const mergedAnalysis = analysis && existingPost ? { ...analysis, postResponse: existingPost } : analysis;
-        const [updated] = await db.update(cases).set({ client, clientKey: clientKey(client), record, analysis: mergedAnalysis, version: row.version + 1, updatedAt: new Date(), updatedBy: actor })
-          .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
+        const [updated] = await db.update(cases).set({
+          client,
+          clientKey: clientKey(client),
+          record,
+          analysis: mergedAnalysis,
+          version: row.version + 1,
+          updatedAt: new Date(),
+          updatedBy: actor,
+        }).where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
         if (!updated) send({ error: 'El expediente cambió durante el análisis. Ábrelo de nuevo antes de reintentar.' });
         else send({ result: { ...detail(updated), analysisWarning: warning } });
       }
+
       try {
         const store = pdfStore();
-        const files = await Promise.all(row.files.map(async ({key, name}) => {
+        const files = await Promise.all(row.files.map(async ({ key, name }) => {
           const bytes = await store.get(key, { type: 'arrayBuffer' });
           if (!bytes) throw new Error('DOCUMENTO_NO_DISPONIBLE');
           return { name, bytes };
         }));
         if (alternate) {
           const proposal = await generateAlternateLetter(row.analysis, files, (progress) => send({ progress }));
-          const [updated] = await db.update(cases).set({ analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: actor })
-            .where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
+          const [updated] = await db.update(cases).set({
+            analysis: { ...row.analysis, ...proposal },
+            version: row.version + 1,
+            updatedAt: new Date(),
+            updatedBy: actor,
+          }).where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
           if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
           else send({ result: detail(updated) });
           return;
@@ -294,14 +302,22 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         console.error('Error en analysisStream:', error);
         const message = resolveAnalysisErrorMessage(error, alternate);
         if (facts && !row.analysis) {
-          try { await persist(facts, null, `Se guardaron los datos del PDF. ${message}`); }
-          catch { send({ error: message }); }
+          try {
+            await persist(facts, null, `Se guardaron los datos del PDF. ${message}`);
+          } catch {
+            send({ error: message });
+          }
         } else {
           send({ error: message });
         }
-      } finally { clearInterval(heartbeat); if (active) controller.close(); }
+      } finally {
+        clearInterval(heartbeat);
+        if (active) controller.close();
+      }
     },
-    cancel() { active = false; },
+    cancel() {
+      active = false;
+    },
   }), { headers: { ...headers, 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
 }
 
@@ -310,7 +326,9 @@ function postResponseStream(row: typeof cases.$inferSelect, actor: string, submi
   let active = true;
   return new Response(new ReadableStream({
     async start(controller) {
-      const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
+      const send = (event: unknown) => {
+        if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       const heartbeat = setInterval(() => send({}), 8000);
       try {
         const record = { ...defaultRecord, ...row.record };
@@ -347,24 +365,30 @@ function postResponseStream(row: typeof cases.$inferSelect, actor: string, submi
         if (active) controller.close();
       }
     },
-    cancel() { active = false; },
+    cancel() {
+      active = false;
+    },
   }), { headers: { ...headers, 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
 }
 
 async function deleteCase(req: Request, id: string) {
   const payload = await bounded(req, 1024);
   let version;
-  try { version = JSON.parse(payload.toString('utf8'))?.version; } catch { throw new ApiError(400, 'JSON no válido.'); }
+  try {
+    version = JSON.parse(payload.toString('utf8'))?.version;
+  } catch {
+    throw new ApiError(400, 'JSON no válido.');
+  }
   if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) throw new ApiError(400, 'La versión del expediente no es válida.');
   const prefix = pdfPrefix(id);
   await db.transaction(async (transaction) => {
     const [removed] = await transaction.delete(cases).where(and(eq(cases.id, id), eq(cases.version, version))).returning({ files: cases.files });
     if (!removed) throw new ApiError(409, 'El expediente cambió o ya no existe. Vuelve al registro para comprobarlo.');
-    const files = removed.files.filter(({key}) => key.startsWith(prefix));
+    const files = removed.files.filter(({ key }) => key.startsWith(prefix));
     if (!files.length) return;
     const store = pdfStore();
-    const results = await Promise.allSettled(files.map(({key}) => store.delete(key)));
-    if (results.some(({status}) => status === 'rejected')) throw new ApiError(503, 'No se pudieron eliminar todos los PDF. Reintenta para completar la eliminación del expediente.');
+    const results = await Promise.allSettled(files.map(({ key }) => store.delete(key)));
+    if (results.some(({ status }) => status === 'rejected')) throw new ApiError(503, 'No se pudieron eliminar todos los PDF. Reintenta para completar la eliminación del expediente.');
   });
   return json({ deleted: true });
 }
@@ -389,7 +413,6 @@ export default async function handler(req: Request) {
       return json({ error: 'Sesión requerida. Inicia sesión con tu cuenta autorizada de Google.' }, 401);
     }
 
-    // Módulo Global de Consulta y PDF de Procedibilidad Aduanera
     if (resource === 'procedibilidad' && !action && !fileIndex && req.method === 'GET') {
       const processId = url.searchParams.get('processId') || '';
       const seccionalId = url.searchParams.get('seccionalId') || 'cartagena';
@@ -431,7 +454,11 @@ export default async function handler(req: Request) {
     if (!action && req.method === 'PATCH') {
       const payload = await bounded(req, 256 * 1024);
       let data;
-      try { data = JSON.parse(payload.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        data = JSON.parse(payload.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       const input = recordUpdate.safeParse(data);
       if (!input.success) throw new ApiError(400, input.error.issues[0]?.message ?? 'Revisa los datos del expediente.');
       const { record: manual, version } = input.data;
@@ -440,8 +467,12 @@ export default async function handler(req: Request) {
         const issue = letterReviewIssue(row.client, record);
         if (issue) throw new ApiError(400, issue);
       }
-      const [updated] = await db.update(cases).set({ record, version: version + 1, updatedAt: new Date(), updatedBy: actor })
-        .where(and(eq(cases.id, id), eq(cases.version, version))).returning();
+      const [updated] = await db.update(cases).set({
+        record,
+        version: version + 1,
+        updatedAt: new Date(),
+        updatedBy: actor,
+      }).where(and(eq(cases.id, id), eq(cases.version, version))).returning();
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
       return json(detail(updated));
     }
@@ -451,7 +482,11 @@ export default async function handler(req: Request) {
       if (alternate && !row.analysis) throw new ApiError(409, 'Genera el dictamen antes de solicitar otra respuesta.');
       const data = await bounded(req, 1024);
       let input;
-      try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        input = JSON.parse(data.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento de los PDF y del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
       if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
       return analysisStream(row, actor, alternate);
@@ -461,7 +496,11 @@ export default async function handler(req: Request) {
       if (!row.analysis) throw new ApiError(409, 'Analiza primero el acto principal antes de evaluar los escenarios post-respuesta.');
       const data = await bounded(req, 128 * 1024);
       let input;
-      try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        input = JSON.parse(data.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       if (input?.confirmProcessing !== true) throw new ApiError(400, 'Confirma el procesamiento por IA.');
       if (input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo para continuar.');
       const submittedText = String(input.submittedText || row.record?.body || row.analysis?.letter || '').trim();
@@ -470,7 +509,6 @@ export default async function handler(req: Request) {
       return postResponseStream(row, actor, submittedText, submittedDate);
     }
 
-    // Descarga PDF de Procedibilidad y Términos personalizado para el expediente
     if (action === 'procedibilidad-pdf' && !fileIndex && req.method === 'GET') {
       const record = { ...defaultRecord, ...row.record };
       const resultado = computeProcedibilidad({
@@ -501,65 +539,4 @@ export default async function handler(req: Request) {
       });
     }
 
-    if (action === 'pdf' && fileIndex && /^\d$/.test(fileIndex) && req.method === 'GET') {
-      const file = row.files[Number(fileIndex)];
-      const data = file ? await pdfStore().get(file.key, { type: 'arrayBuffer' }) : null;
-      if (!data) throw new ApiError(404, 'PDF no encontrado.');
-      const inline = url.searchParams.get('inline') === '1';
-      const disposition = `${inline ? 'inline' : 'attachment'}; filename="documento-${Number(fileIndex) + 1}.pdf"`;
-      return new Response(data, { headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': disposition } });
-    }
-
-    if (action === 'pdfs' && !fileIndex && req.method === 'POST') {
-      if (row.files.length >= 10) throw new ApiError(400, 'El expediente ya alcanzó el máximo de 10 documentos PDF.');
-      const data = await bounded(req, pdfLimit + 32768);
-      const form = await new Response(data, { headers: { 'Content-Type': req.headers.get('content-type') ?? '' } }).formData().catch(() => null);
-      const files = form?.getAll('pdf') ?? [];
-      if (!files.length || files.some((file) => typeof file === 'string')) throw new ApiError(400, 'Adjunta al menos un archivo PDF válido.');
-      const uploads = files as File[];
-      if (row.files.length + uploads.length > 10) throw new ApiError(400, 'No puedes superar 10 archivos PDF por expediente.');
-      if (uploads.reduce((sum, file) => sum + file.size, 0) > pdfLimit) throw new ApiError(413, 'Los PDF adjuntados no pueden superar 8 MB en total.');
-      for (const upload of uploads) {
-        if (!/\.pdf$/i.test(upload.name) || await upload.slice(0, 5).text() !== '%PDF-') throw new ApiError(400, 'Adjunta archivos PDF válidos.');
-      }
-      const store = pdfStore();
-      const prefix = pdfPrefix(id);
-      const baseIndex = row.files.length;
-      const added: Array<{ key: string; name: string }> = [];
-      try {
-        for (const [offsetIdx, file] of uploads.entries()) {
-          const slot = baseIndex + offsetIdx;
-          const key = `${prefix}${slot}-${randomUUID().slice(0, 8)}`;
-          await store.set(key, await file.arrayBuffer());
-          added.push({ key, name: file.name.slice(0, 180).replace(/[\u0000-\u001f\u007f]/g, '') });
-        }
-        const [updated] = await db.update(cases).set({
-          files: [...row.files, ...added],
-          version: row.version + 1,
-          updatedAt: new Date(),
-          updatedBy: actor,
-        }).where(and(eq(cases.id, id), eq(cases.version, row.version))).returning();
-        if (!updated) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de adjuntar más PDF.');
-        return json(detail(updated));
-      } catch (error) {
-        await Promise.allSettled(added.map(({ key }) => store.delete(key)));
-        throw error;
-      }
-    }
-
-    if (action === 'word' && !fileIndex && req.method === 'GET') {
-      const record = { ...defaultRecord, ...row.record };
-      if (!record.body.trim()) throw new ApiError(409, 'Guarda el cuerpo del escrito antes de descargarlo.');
-      const reviewed = record.reviewed && !letterReviewIssue(row.client, record);
-      const document = await makeLetter(row.client, { ...record, reviewed });
-      const filename = reviewed ? 'Respuesta-DIAN.docx' : 'Borrador-Respuesta-DIAN.docx';
-      return new Response(new Uint8Array(document), { headers: { ...headers, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` } });
-    }
-
-    return json({ error: 'Ruta no encontrada.' }, 404);
-  } catch (error) {
-    console.error('Error en handler API:', error);
-    if (error instanceof ApiError) return json({ error: error.message }, error.status);
-    return json({ error: 'No fue posible completar la operación. Intenta nuevamente.' }, 500);
-  }
-}
+    if (action === 'pdf' &&
