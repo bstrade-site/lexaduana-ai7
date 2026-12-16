@@ -10,7 +10,7 @@ const tabs = [
   [GitBranch, 'Seguimiento y escenarios'],
 ];
 const letterFields = new Set(['city', 'clientNit', 'letterOffice', 'subject', 'signer', 'signerId', 'capacity', 'contact', 'body', 'attachments']);
-const editableFields = [...letterFields, 'responded', 'filed', 'radicado', 'outcome', 'exclusions', 'reviewed'];
+const editableFields = [...letterFields, 'processId', 'responded', 'filed', 'radicado', 'outcome', 'exclusions', 'reviewed'];
 
 function Label({title, hint, children}) {
   return <label>{title}{children}{hint && <small>{hint}</small>}</label>;
@@ -62,11 +62,43 @@ function Roadmap({roadmap, citations}) {
   </Section>;
 }
 
-function ProcedibilidadCard({ caseId, procedibilidad }) {
+function ProcedibilidadCard({ caseId, procedibilidad, selectedProcessId, onSelectProcess, locked, dirty }) {
   if (!procedibilidad?.proceso) return null;
-  const { proceso: proc, seccional: sec, fechasCalculadas: fechas } = procedibilidad;
+  const { proceso: proc, seccional: sec, fechasCalculadas: fechas, opcionesCatalogo = [], clasificacionModo } = procedibilidad;
+  const isPending = Boolean(proc.requiresManualConfirmation);
+
+  const modeBadge = clasificacionModo === 'manual'
+    ? 'Confirmada manualmente por el abogado'
+    : isPending
+      ? 'Requiere selección manual del tipo específico de acto'
+      : 'Detectada automáticamente por contenido del acto';
+
   return (
-    <Section icon={Compass} title="Procedibilidad, etapa siguiente y jurisdicción" subtitle={`Ruta procesal identificada según el tipo de acto (${proc.nombre}).`}>
+    <Section icon={Compass} title="Procedibilidad, etapa siguiente y jurisdicción" subtitle={`${modeBadge} · ${proc.nombre}`}>
+      {isPending && (
+        <p className="alert" role="alert" style={{ marginBottom: '14px' }}>
+          Para evitar errores procesales, el sistema no asigna rutas por descarte cuando la denominación del acto es genérica. Selecciona abajo el tipo exacto de acto administrativo y pulsa <strong>Guardar cambios</strong>.
+        </p>
+      )}
+      {opcionesCatalogo.length > 0 && (
+        <div className="fields" style={{ marginBottom: '14px' }}>
+          <label>
+            Verificar o fijar manualmente la ruta procesal del acto
+            <select
+              disabled={locked}
+              value={selectedProcessId || ''}
+              onChange={(e) => onSelectProcess(e.target.value)}
+              style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #d6d0c4', background: '#fff', marginTop: '4px' }}
+            >
+              <option value="">Detección automática según contenido del PDF</option>
+              {opcionesCatalogo.filter((o) => o.id !== 'pendiente_confirmacion_manual').map((opt) => (
+                <option key={opt.id} value={opt.id}>{opt.nombre}</option>
+              ))}
+            </select>
+            <small>Si cambias esta selección, pulsa «Guardar cambios» arriba a la derecha para actualizar la ficha y el PDF descargable.</small>
+          </label>
+        </div>
+      )}
       <dl className="facts ficha-facts">
         <Datum title="Etapa actual" value={proc.etapaActual}/>
         <Datum title="Actuación procedente ahora" value={proc.actuacionSiguiente} evidence={proc.normaBase}/>
@@ -75,14 +107,14 @@ function ProcedibilidadCard({ caseId, procedibilidad }) {
       </dl>
       <div className="term-grid" style={{ marginTop: '14px' }}>
         <div className="term-box stack">
-          <h3>Plazo normativo de actuación</h3>
+          <h3>Régimen de término del interesado</h3>
           <p>{proc.usuarioPlazoTexto}</p>
           {fechas?.vencimientoActuacionUsuario && (
             <div className="term-result"><CalendarClock size={17}/><span>Límite estimado por norma: <strong>{formatDate(fechas.vencimientoActuacionUsuario)}</strong></span></div>
           )}
         </div>
         <div className="term-box stack">
-          <h3>Control de Silencio Administrativo Positivo</h3>
+          <h3>Régimen de decisión DIAN y Silencio Positivo</h3>
           <p>{proc.dianPlazoTexto}</p>
           {fechas?.vencimientoMaximoDianSilencioPositivo && (
             <div className="term-result"><CalendarClock size={17}/><span>Límite estimado DIAN: <strong>{formatDate(fechas.vencimientoMaximoDianSilencioPositivo)}</strong></span></div>
@@ -90,17 +122,30 @@ function ProcedibilidadCard({ caseId, procedibilidad }) {
           <p className="muted small">{proc.silencioPositivo}</p>
         </div>
       </div>
+      {proc.checklistEtapa?.length > 0 && (
+        <div style={{ marginTop: '14px' }}>
+          <h3>Puntos críticos de control en esta etapa</h3>
+          <ul className="checklist">
+            {proc.checklistEtapa.map((item, idx) => <li key={idx}>{item}</li>)}
+          </ul>
+        </div>
+      )}
       {sec && (
         <dl className="facts ficha-facts" style={{ marginTop: '14px' }}>
-          <Datum title="Procuraduría competente (Conciliación)" value={sec.procuraduria} evidence={`Traslado simultáneo obligatorio: ${sec.buzonJudicialDian}`}/>
+          <Datum title="Jurisdicción territorial" value={`${sec.nombre} (${sec.ciudad})`}/>
+          <Datum title="Procuraduría competente (si aplica conciliación)" value={sec.procuraduria} evidence={`Traslado judicial DIAN: ${sec.buzonJudicialDian}`}/>
           <Datum title="Juez Contencioso (menor cuantía)" value={sec.contenciosoMenorCuantia} evidence={sec.canalJudicial}/>
           <Datum title="Tribunal Contencioso (mayor cuantía)" value={sec.contenciosoMayorCuantia}/>
         </dl>
       )}
-      <div style={{ marginTop: '16px' }}>
-        <a className="button outline" href={`/api/cases/${caseId}/procedibilidad-pdf`} download>
-          <ArrowDownToLine size={16}/> Descargar PDF de Procedibilidad y Términos
-        </a>
+      <div style={{ marginTop: '16px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        {dirty ? (
+          <span className="muted small">Guarda primero los cambios pendientes para descargar el PDF con la ruta actualizada.</span>
+        ) : (
+          <a className="button outline" href={`/api/cases/${caseId}/procedibilidad-pdf`} download>
+            <ArrowDownToLine size={16}/> Descargar PDF de Procedibilidad y Términos
+          </a>
+        )}
       </div>
     </Section>
   );
@@ -132,7 +177,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   const exclusions = Array.isArray(record.exclusions) ? record.exclusions : [];
   const dirty = editableFields.some((key) => {
     if (key === 'exclusions') return JSON.stringify(exclusions) !== JSON.stringify(entry.record.exclusions || []);
-    return record[key] !== entry.record[key];
+    return (record[key] ?? '') !== (entry.record[key] ?? '');
   });
   const locked = saving || uploadingExtra || Boolean(progress);
   const matchesProposal = analysis && record.body === analysis.letter.slice(0, 60000) && record.subject === analysis.subject.slice(0, 250);
@@ -241,13 +286,13 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   async function save() {
     setSaving(true); setError(''); setNotice('');
     try {
-      const payloadRecord = Object.fromEntries(editableFields.map((key) => [key, key === 'exclusions' ? exclusions : record[key]]));
+      const payloadRecord = Object.fromEntries(editableFields.map((key) => [key, key === 'exclusions' ? exclusions : (record[key] ?? '')]));
       const next = await api(`/api/cases/${entry.id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ version: entry.version, record: payloadRecord }),
       });
       setRecord(next.record);
-      updated(next); setNotice('Cambios guardados.');
+      updated(next); setNotice('Cambios guardados y procedibilidad actualizada.');
     } catch (failure) { setError(failure.message); }
     finally { setSaving(false); }
   }
@@ -259,7 +304,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       if (!submittedText && next.analysis?.letter) setSubmittedText(next.analysis.letter);
       updated(next); setShowProposal(false);
       if (next.analysisWarning) setError(next.analysisWarning);
-      else setNotice('Ficha actualizada y dictamen generado. Revisa la hoja de ruta, las fuentes y los plazos antes de actuar.');
+      else setNotice('Ficha actualizada y dictamen generado. Revisa la procedibilidad, las fuentes y los plazos antes de actuar.');
     }
     catch (failure) { setError(failure.message); }
     finally { setProgress(''); setConsent(false); }
@@ -379,7 +424,14 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
         )}
       </Section>
 
-      <ProcedibilidadCard caseId={entry.id} procedibilidad={entry.procedibilidad}/>
+      <ProcedibilidadCard
+        caseId={entry.id}
+        procedibilidad={entry.procedibilidad}
+        selectedProcessId={record.processId || ''}
+        onSelectProcess={(val) => assign({ processId: val }, false)}
+        locked={locked}
+        dirty={dirty}
+      />
 
       <Section icon={CalendarClock} title="Notificación y términos extraídos del acto" subtitle="La fecha base se toma del evento acreditado que da inicio al término; no siempre coincide con la notificación.">
         <dl className="facts ficha-facts">
@@ -449,14 +501,14 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
           {analysis.unavailable.length > 0 && <p className="alert">No se pudieron consultar: {analysis.unavailable.join(', ')}.</p>}
           <p className="prose">{analysis.opinion}</p>
           {analysis.missing.length > 0 && <><h3>Verificaciones pendientes</h3><ul className="checklist">{analysis.missing.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
-          <div className="term-grid">{[['Término del interesado', analysis.clientTerm], ['Término de la DIAN', analysis.authorityTerm]].map(([title, term]) => <div className="term-box" key={title}><h3>{title}</h3><p><strong>{term.days !== null ? `${term.days} ${term.unit}` : 'Pendiente de verificación'}</strong></p><p>{term.event}</p><p className="muted">{term.reasoning}</p></div>)}</div>
+          <div className="term-grid">{[['Término del interesado', analysis.clientTerm], ['Término de la DIAN', analysis.authorityTerm]].map(([title, term]) => <div className="term-box" key={title}><h3>{title}</h3><p><strong>{term.days !== null ? `${term.days} ${term.unit}` : 'No aplica o pendiente de verificación'}</strong></p><p>{term.event}</p><p className="muted">{term.reasoning}</p></div>)}</div>
           <h3>Fuentes oficiales citadas</h3><div className="source-list">{analysis.citations.map((source) => <a key={source.id} href={source.url} target="_blank" rel="noreferrer"><BookOpen size={18}/><span><strong>{source.name} · art. {source.article}</strong><small>{source.heading}</small></span><ArrowUpRight size={16}/></a>)}</div>
         </Section>
         {analysis.roadmap ? <Roadmap roadmap={analysis.roadmap} citations={analysis.citations}/> : <Section icon={CalendarClock} title="Hoja de ruta de defensa"><p className="muted">Este dictamen es anterior a la hoja de ruta. Vuelve a analizar el PDF para generarla y actualizar la ficha.</p></Section>}
       </>}
     </>}
 
-    {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la respuesta formal, no el dictamen interno.">
+    {tab === 2 && <Section icon={FileCheck2} title="Escrito dirigido a la DIAN" subtitle="Completa el encabezado y la firma. El Word contiene solo la actuación formal, no el dictamen interno.">
       <div className="subtle-box instruction"><CircleAlert size={18}/><span>Antes de firmar, coteja la dependencia destinataria con el acto y revisa los hechos, las citas, los anexos y el canal de radicación. La aplicación no presenta el escrito.</span></div>
       {analysis ? <div className="word-proposal stack">
         <label className="check-line"><input type="checkbox" checked={wordConsent} disabled={locked} onChange={(event) => setWordConsent(event.target.checked)}/> Confirmo que puedo procesar los PDF del expediente, el dictamen y la propuesta anterior con el proveedor de IA.</label>
@@ -500,7 +552,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     </Section>}
 
     {tab === 3 && <>
-      <Section icon={GitBranch} title="Evaluación post-respuesta y árbol de escenarios" subtitle="Analiza el proceso general a partir de la objeción, recurso o solicitud preparada/radicada, el plazo de la DIAN y los caminos posibles.">
+      <Section icon={GitBranch} title="Evaluación post-respuesta y árbol de escenarios" subtitle="Analiza el proceso general a partir de la objeción, recurso o memorial preparado/radicado, el plazo de la DIAN y los caminos posibles.">
         {!analysis ? (
           <p className="muted">Primero genera el análisis del acto administrativo en la pestaña <strong>Dictamen</strong> para activar el seguimiento post-respuesta.</p>
         ) : (
@@ -515,8 +567,8 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
                 <input type="date" disabled={locked} value={submittedDate} onChange={(e) => setSubmittedDate(e.target.value)}/>
               </Label>
             </div>
-            <Label title="Texto de la objeción, recurso o solicitud presentada / proyectada" hint="Puedes usar el borrador sugerido por el sistema o pegar el memorial definitivo que radicaste.">
-              <textarea rows="10" disabled={locked} maxLength={28000} value={submittedText} onChange={(e) => setSubmittedText(e.target.value)} placeholder="Pega aquí la respuesta, objeción, recurso de reconsideración o solicitud de conciliación…"/>
+            <Label title="Texto de la actuación, objeción, recurso o memorial presentado / proyectado" hint="Puedes usar el borrador sugerido por el sistema o pegar el memorial definitivo que radicaste.">
+              <textarea rows="10" disabled={locked} maxLength={28000} value={submittedText} onChange={(e) => setSubmittedText(e.target.value)} placeholder="Pega aquí el memorial de constancias, objeción, recurso de reconsideración o solicitud de conciliación…"/>
             </Label>
             <label className="check-line">
               <input type="checkbox" checked={postConsent} disabled={locked} onChange={(e) => setPostConsent(e.target.checked)}/> Confirmo el procesamiento del escrito y del expediente para proyectar plazos y escenarios procesales.
@@ -536,7 +588,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
             <p className="prose">{postResponse.stageSummary}</p>
             <div className="term-grid" style={{ marginTop: '14px' }}>
               <div className="term-box stack">
-                <h3>Plazo de la autoridad para decidir</h3>
+                <h3>Plazo o régimen de actuación de la autoridad</h3>
                 <p>{postResponse.dianTermAnalysis}</p>
               </div>
               <div className="term-box stack">
@@ -546,7 +598,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
             </div>
           </Section>
 
-          <Section icon={Compass} title="Caminos posibles que puede tomar el caso" subtitle="Rutas jurídicas y actuaciones recomendadas según la respuesta de la autoridad.">
+          <Section icon={Compass} title="Caminos posibles que puede tomar el caso" subtitle="Rutas jurídicas y actuaciones recomendadas según la respuesta o hallazgos de la autoridad.">
             <ol className="roadmap">
               {postResponse.paths.map((item, idx) => (
                 <li key={idx}>
@@ -562,7 +614,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
             </ol>
             {postResponse.urgentPrecautions?.length > 0 && (
               <div style={{ marginTop: '16px' }}>
-                <h3>Precauciones urgentes de protección patrimonial</h3>
+                <h3>Precauciones urgentes de protección patrimonial y probatoria</h3>
                 <ul className="checklist">
                   {postResponse.urgentPrecautions.map((prec, idx) => <li key={idx}>{prec}</li>)}
                 </ul>
