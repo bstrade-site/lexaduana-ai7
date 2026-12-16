@@ -298,26 +298,103 @@ function ProcedibilidadExplorer() {
 
 function Intake({ close, created }) {
   const [files, setFiles] = useState([]);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  function addIncomingFiles(incomingList) {
+    const incoming = [...(incomingList || [])];
+    if (!incoming.length) return;
+    setError('');
+    const nonPdf = incoming.some((file) => !/\.pdf$/i.test(file.name) && file.type !== 'application/pdf');
+    const validPdfs = incoming.filter((file) => /\.pdf$/i.test(file.name) || file.type === 'application/pdf');
+    if (nonPdf) {
+      setError('Solo se admiten archivos en formato PDF.');
+    }
+    if (!validPdfs.length) return;
+
+    setFiles((current) => {
+      const existingKeys = new Set(current.map((f) => `${f.name}-${f.size}`));
+      const uniqueNew = validPdfs.filter((f) => !existingKeys.has(`${f.name}-${f.size}`));
+      const combined = [...current, ...uniqueNew];
+      if (combined.length > 4) {
+        setError('Puedes cargar hasta 4 PDF iniciales (luego podrás anexar hasta 10 dentro del expediente).');
+        return combined.slice(0, 4);
+      }
+      if (combined.reduce((sum, f) => sum + f.size, 0) > 8 * 1024 * 1024) {
+        setError('El tamaño total inicial supera los 8 MB. Quita algún soporte pesado y agrégalo después dentro de la ficha.');
+      }
+      return combined;
+    });
+  }
+
+  function handleDragOver(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy && !dragging) setDragging(true);
+  }
+
+  function handleDragLeave(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setDragging(false);
+    }
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragging(false);
+    if (busy) return;
+    addIncomingFiles(event.dataTransfer?.files);
+  }
+
   async function submit(event) {
     event.preventDefault();
     setError('');
     if (!files.length || files.length > 4 || files.some((file) => !/\.pdf$/i.test(file.name))) return setError('Adjunta entre uno y cuatro PDF.');
     if (files.reduce((sum, file) => sum + file.size, 0) > 8 * 1024 * 1024) return setError('El tamaño total no puede superar 8 MB.');
-    const form = new FormData(event.currentTarget);
+    const form = new FormData();
     for (const file of files) form.append('pdf', file);
     setBusy(true);
     try { created(await api('/api/cases', { method: 'POST', body: form })); }
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
+
   return <Modal title="Nuevo expediente" close={() => { if (!busy) close(); }}>
-    <p className="muted">Adjunta primero el acto principal y luego sus soportes. La ficha se completa a partir de los PDF.</p>
+    <p className="muted">Arrastra o selecciona primero el acto principal y luego sus soportes. La ficha se completa a partir de los PDF.</p>
     <p className="notice">Bóveda privada activa: solo tu cuenta autorizada tiene acceso a estos expedientes y PDF.</p>
     <form className="stack" onSubmit={submit}>
-      <label className="upload"><UploadCloud size={23}/><strong>Seleccionar archivos PDF</strong><span>Hasta 4 PDF · 8 MB en total</span><input type="file" accept="application/pdf,.pdf" multiple onChange={(event) => setFiles([...event.target.files])}/></label>
-      {!!files.length && <ol className="file-preview">{files.map((file, index) => <li key={`${file.name}-${index}`}><FileText size={16}/><span>{index === 0 ? 'Acto principal' : `Soporte ${index}`}: {file.name}</span><button type="button" className="icon-button" aria-label={`Quitar ${file.name}`} onClick={() => setFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))}><X size={15}/></button></li>)}</ol>}
+      <label
+        className="upload"
+        onDragEnter={handleDragOver}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        style={dragging ? {
+          borderColor: '#9a5b32',
+          backgroundColor: 'rgba(154, 91, 50, 0.08)',
+          transform: 'scale(1.01)',
+          transition: 'all 0.15s ease',
+        } : undefined}
+      >
+        <UploadCloud size={23}/>
+        <strong>{dragging ? 'Suelta los archivos PDF aquí' : 'Arrastra y suelta tus PDF aquí o haz clic para seleccionar'}</strong>
+        <span>Hasta 4 PDF iniciales · 8 MB en total (puedes anexar hasta 10 dentro de la ficha)</span>
+        <input
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          disabled={busy}
+          onChange={(event) => {
+            addIncomingFiles(event.target.files);
+            event.target.value = '';
+          }}
+        />
+      </label>
+      {!!files.length && <ol className="file-preview">{files.map((file, index) => <li key={`${file.name}-${index}`}><FileText size={16}/><span>{index === 0 ? 'Acto principal' : `Soporte ${index}`}: {file.name}</span><button type="button" className="icon-button" disabled={busy} aria-label={`Quitar ${file.name}`} onClick={() => setFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))}><X size={15}/></button></li>)}</ol>}
       <label className="check-line"><input type="checkbox" disabled={busy} required/> Confirmo que estoy autorizado a procesar estos PDF con el proveedor de IA.</label>
       {error && <p className="alert" role="alert">{error}</p>}
       <button className="button primary" disabled={busy}>{busy ? 'Guardando PDF…' : 'Crear y analizar expediente'} <ArrowRight size={17}/></button>
@@ -481,6 +558,7 @@ export default function App() {
     {deletion && <DeleteCase {...deletion} close={() => setDeletion(null)} deleted={deleted}/>}
     {modal === 'new' && <Intake close={() => setModal('')} created={(entry) => { setModal(''); setPage('Expedientes'); setSelected({ ...entry, analyzeOnOpen: true }); setReload((value) => value + 1); }}/>}
     {modal === 'sources' && <Modal title="Fuentes normativas" close={() => setModal('')}><p className="muted">El análisis consulta el Normograma DIAN. Contrasta las citas y la vigencia aplicable al caso antes de firmar.</p><div className="source-list">{references.map(([title, summary, url]) => <a key={url} href={url} target="_blank" rel="noreferrer"><BookOpen size={19}/><span><strong>{title}</strong><small>{summary}</small></span><ArrowUpRight size={17}/></a>)}</div></Modal>}
-    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> La ficha se completa con los datos identificados en los PDF.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la procedibilidad.</strong> Comprueba hechos, fuentes, silencio administrativo y descarga el PDF de términos.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><Compass size={18}/><span><strong>Evalúa escenarios post-respuesta.</strong> Usa la cuarta pestaña del expediente para proyectar el reloj de la DIAN y los caminos siguientes.</span></li></ol></Modal>}
+    {modal === 'help' && <Modal title="Guía de uso" close={() => setModal('')}><ol className="guide"><li><UploadCloud size={18}/><span><strong>Carga el acto principal.</strong> Arrastra o selecciona el PDF; la ficha se completa automáticamente.</span></li><li><Scale size={18}/><span><strong>Revisa el dictamen y la procedibilidad.</strong> Comprueba hechos, fuentes, silencio administrativo y descarga el PDF de términos.</span></li><li><ArrowDownToLine size={18}/><span><strong>Exporta la respuesta.</strong> Aprueba y descarga el Word para firmar y enviar externamente.</span></li><li><Compass size={18}/><span><strong>Evalúa escenarios post-respuesta.</strong> Usa la cuarta pestaña del expediente para proyectar el reloj de la DIAN y los caminos siguientes.</span></li></ol></Modal>}
   </div>;
 }
+// FIN DE APP.JSX
