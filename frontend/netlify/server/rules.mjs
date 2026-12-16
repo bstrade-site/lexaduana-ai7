@@ -21,7 +21,7 @@ const recordSchema = z.object({
   outcome: text(10000), city: text(100).optional(), clientNit: text(60).optional(),
   letterOffice: text(240).optional(), subject: text(250), signer: text(180),
   signerId: text(80).optional(), capacity: text(200), contact: text(350),
-  body: text(30000), attachments: text(4000), exclusions: exclusionsArray.optional(),
+  body: text(60000), attachments: text(4000), exclusions: exclusionsArray.optional(),
   reviewed: z.boolean(),
 });
 
