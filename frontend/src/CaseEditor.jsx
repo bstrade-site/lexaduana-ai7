@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Compass, Copy, Eye, FileCheck2, FileText, Files, GitBranch, Plus, Scale, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, CalendarClock, Check, CircleAlert, Compass, Copy, Eye, FileCheck2, FileText, Files, GitBranch, Scale, Sparkles, Trash2, UploadCloud, X } from 'lucide-react';
 import { api, readAnalysis } from './api.js';
 import { letterClipboardHtml, letterRecipient } from './letter-format.mjs';
 
@@ -115,6 +115,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingExtra, setUploadingExtra] = useState(false);
+  const [draggingExtra, setDraggingExtra] = useState(false);
   const [extraDate, setExtraDate] = useState('');
   const [previewPdf, setPreviewPdf] = useState(null);
   const [consent, setConsent] = useState(false);
@@ -125,7 +126,6 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   const [showProposal, setShowProposal] = useState(false);
   const autoStarted = useRef(false);
   const bodyInput = useRef(null);
-  const extraInput = useRef(null);
   const analysis = entry.analysis;
   const facts = analysis?.facts;
   const postResponse = analysis?.postResponse;
@@ -136,6 +136,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   });
   const locked = saving || uploadingExtra || Boolean(progress);
   const matchesProposal = analysis && record.body === analysis.letter.slice(0, 60000) && record.subject === analysis.subject.slice(0, 250);
+  const remainingSlots = Math.max(0, 10 - entry.files.length);
 
   function assign(patch, reset = true) {
     setRecord((current) => ({ ...current, ...patch, ...(reset && Object.keys(patch).some((key) => letterFields.has(key) && patch[key] !== current[key]) ? { reviewed: false } : {}) }));
@@ -156,16 +157,31 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
   function removeExclusionDate(target) {
     assign({ exclusions: exclusions.filter((d) => d !== target) }, false);
   }
-  async function handleExtraPdfs(event) {
-    const selectedFiles = [...(event.target.files || [])];
-    event.target.value = '';
-    if (!selectedFiles.length) return;
+
+  async function uploadExtraPdfList(fileList) {
+    const incoming = [...(fileList || [])];
+    if (!incoming.length) return;
     setError('');
     setNotice('');
+
+    const nonPdf = incoming.some((file) => !/\.pdf$/i.test(file.name) && file.type !== 'application/pdf');
+    if (nonPdf) {
+      setError('Solo se admiten archivos en formato PDF.');
+      return;
+    }
+    if (incoming.length > remainingSlots) {
+      setError(`Solo puedes anexar ${remainingSlots} archivo(s) más (máximo 10 PDF por expediente).`);
+      return;
+    }
+    if (incoming.reduce((sum, f) => sum + f.size, 0) > 8 * 1024 * 1024) {
+      setError('Los PDF adjuntados en esta tanda no pueden superar 8 MB en total. Súbelos en tandas más pequeñas.');
+      return;
+    }
+
     setUploadingExtra(true);
     try {
       const form = new FormData();
-      for (const f of selectedFiles) form.append('pdf', f);
+      for (const f of incoming) form.append('pdf', f);
       const next = await api(`/api/cases/${entry.id}/pdfs`, { method: 'POST', body: form });
       setRecord(next.record);
       updated(next);
@@ -176,6 +192,29 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       setUploadingExtra(false);
     }
   }
+
+  function handleExtraDragOver(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!locked && !draggingExtra) setDraggingExtra(true);
+  }
+
+  function handleExtraDragLeave(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setDraggingExtra(false);
+    }
+  }
+
+  function handleExtraDrop(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDraggingExtra(false);
+    if (locked) return;
+    void uploadExtraPdfList(event.dataTransfer?.files);
+  }
+
   async function copyBody() {
     setCopyNotice('');
     if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
@@ -297,12 +336,45 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
             </div>
           ))}
         </div>
-        {entry.files.length < 10 && (
-          <div style={{ marginTop: '14px' }}>
-            <input ref={extraInput} type="file" accept="application/pdf,.pdf" multiple style={{ display: 'none' }} onChange={handleExtraPdfs}/>
-            <button type="button" className="button outline" disabled={locked} onClick={() => extraInput.current?.click()}>
-              <Plus size={16}/> {uploadingExtra ? 'Subiendo soportes…' : 'Agregar PDF soporte al expediente'}
-            </button>
+        {remainingSlots > 0 && (
+          <div style={{ marginTop: '16px' }}>
+            <label
+              className="upload"
+              onDragEnter={handleExtraDragOver}
+              onDragOver={handleExtraDragOver}
+              onDragLeave={handleExtraDragLeave}
+              onDrop={handleExtraDrop}
+              style={{
+                padding: '18px 20px',
+                ...(draggingExtra ? {
+                  borderColor: '#9a5b32',
+                  backgroundColor: 'rgba(154, 91, 50, 0.08)',
+                  transform: 'scale(1.01)',
+                  transition: 'all 0.15s ease',
+                } : {}),
+              }}
+            >
+              <UploadCloud size={21}/>
+              <strong>
+                {uploadingExtra
+                  ? 'Subiendo soportes al expediente…'
+                  : draggingExtra
+                    ? 'Suelta los PDF soporte aquí para anexarlos'
+                    : 'Arrastra y suelta PDFs soporte aquí o haz clic para anexar'}
+              </strong>
+              <span>Disponibles {remainingSlots} de 10 espacios en este expediente · Máx. 8 MB por tanda</span>
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                disabled={locked}
+                onChange={(event) => {
+                  const files = event.target.files;
+                  void uploadExtraPdfList(files);
+                  event.target.value = '';
+                }}
+              />
+            </label>
           </div>
         )}
       </Section>
@@ -410,7 +482,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
       {field('letterOffice', 'Corregir dependencia destinataria (si hace falta)', { maxLength: 240,
         placeholder: 'Dirección seccional, división o grupo', hint: 'Escribe el nombre tal como figura en el acto. Si dejas este campo vacío, se usa la dependencia extraída del PDF.' })}
       {field('subject', 'Asunto', { maxLength: 250 })}
-      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="15" value={record.body} disabled={locked} maxLength={60000} onChange={(event) => assign({ body: event.target.value })}/></Label>
+      <Label title="Cuerpo del escrito" hint="Separa los párrafos con una línea en blanco. Usa títulos como «I. HECHOS Y ANTECEDENTES» para que aparezcan en negrita al copiar o descargar. Resuelve todo marcador [PENDIENTE: …] antes de presentar."><textarea ref={bodyInput} rows="18" value={record.body} disabled={locked} maxLength={60000} onChange={(event) => assign({ body: event.target.value })}/></Label>
       <button className="button outline" type="button" disabled={locked || !record.body.trim()} onClick={copyBody}><Copy size={16}/> Copiar cuerpo para Word</button>
       {copyNotice && <p className="notice" role="status">{copyNotice}</p>}
       <div className="fields">
@@ -444,7 +516,7 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
               </Label>
             </div>
             <Label title="Texto de la objeción, recurso o solicitud presentada / proyectada" hint="Puedes usar el borrador sugerido por el sistema o pegar el memorial definitivo que radicaste.">
-              <textarea rows="10" disabled={locked} maxLength={25000} value={submittedText} onChange={(e) => setSubmittedText(e.target.value)} placeholder="Pega aquí la respuesta, objeción, recurso de reconsideración o solicitud de conciliación…"/>
+              <textarea rows="10" disabled={locked} maxLength={28000} value={submittedText} onChange={(e) => setSubmittedText(e.target.value)} placeholder="Pega aquí la respuesta, objeción, recurso de reconsideración o solicitud de conciliación…"/>
             </Label>
             <label className="check-line">
               <input type="checkbox" checked={postConsent} disabled={locked} onChange={(e) => setPostConsent(e.target.checked)}/> Confirmo el procesamiento del escrito y del expediente para proyectar plazos y escenarios procesales.
@@ -504,3 +576,4 @@ export function CaseEditor({entry, updated, back, confirmDelete}) {
     {previewPdf && <PdfPreviewModal caseId={entry.id} index={previewPdf.index} name={previewPdf.name} close={() => setPreviewPdf(null)}/>}
   </div>;
 }
+// FIN DE CASEEDITOR.JSX
