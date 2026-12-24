@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, createPublicKey, createVerify, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getContext, type Config } from '@netlify/server';
 import { getStore } from '@netlify/blobs';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -26,7 +26,9 @@ const googleClientId = () => (process.env.GOOGLE_CLIENT_ID || '').trim();
 const authSecret = () => (process.env.AUTH_SECRET || '').trim();
 
 class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string) {
+    super(message);
+  }
 }
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
@@ -65,6 +67,71 @@ function verifySession(req: Request): string | null {
   }
 }
 
+let cachedGoogleCerts: { keys: Array<Record<string, string>>; expiresAt: number } | null = null;
+
+async function verifyGoogleIdToken(credential: string, expectedClientId: string) {
+  const parts = credential.split('.');
+  if (parts.length !== 3) throw new ApiError(400, 'Formato de credencial de Google no válido.');
+
+  // Intento 1: Verificación criptográfica RSA local con certificados públicos de Google en caché
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { kid?: string; alg?: string };
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      iss?: string;
+      aud?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean | string;
+    };
+
+    if (!cachedGoogleCerts || Date.now() > cachedGoogleCerts.expiresAt) {
+      const certRes = await fetch('https://www.googleapis.com/oauth2/v3/certs', { signal: AbortSignal.timeout(8000) });
+      if (certRes.ok) {
+        const data = await certRes.json() as { keys?: Array<Record<string, string>> };
+        if (Array.isArray(data.keys) && data.keys.length) {
+          cachedGoogleCerts = { keys: data.keys, expiresAt: Date.now() + 3600 * 1000 };
+        }
+      }
+    }
+
+    const jwk = cachedGoogleCerts?.keys.find((k) => k.kid === header.kid);
+    if (jwk && header.alg === 'RS256') {
+      const pubKey = createPublicKey({ key: jwk as unknown as JsonWebKey, format: 'jwk' });
+      const verifier = createVerify('RSA-SHA256');
+      verifier.update(`${parts[0]}.${parts[1]}`);
+      verifier.end();
+      const validSig = verifier.verify(pubKey, Buffer.from(parts[2], 'base64url'));
+      if (!validSig) throw new ApiError(401, 'Firma de credencial de Google no válida.');
+
+      const validIssuer = payload.iss === 'https://accounts.google.com' || payload.iss === 'accounts.google.com';
+      if (!validIssuer) throw new ApiError(401, 'Emisor de credencial no autorizado.');
+      if (payload.aud !== expectedClientId) throw new ApiError(401, 'El GOOGLE_CLIENT_ID no coincide con la credencial.');
+      if (!payload.exp || Date.now() / 1000 > payload.exp + 30) throw new ApiError(401, 'La credencial expiró. Intenta nuevamente.');
+
+      return {
+        email: (payload.email || '').trim().toLowerCase(),
+        verified: payload.email_verified === true || payload.email_verified === 'true',
+      };
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    console.warn('Fallo verificación JWK primaria, usando respaldo tokeninfo:', err);
+  }
+
+  // Intento 2 (Respaldo): Endpoint tokeninfo de Google
+  const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`;
+  const googleRes = await fetch(verifyUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (!googleRes || !googleRes.ok) {
+    throw new ApiError(503, 'No hubo conexión con los servidores de Google para validar el acceso. Reintenta en unos segundos.');
+  }
+  const info = await googleRes.json() as { aud?: string; email?: string; email_verified?: string | boolean };
+  if (info.aud !== expectedClientId) throw new ApiError(401, 'El identificador de aplicación de Google no coincide.');
+  return {
+    email: (info.email || '').trim().toLowerCase(),
+    verified: info.email_verified === true || info.email_verified === 'true',
+  };
+}
+
 async function handleAuth(req: Request, action: string | undefined, url: URL) {
   if (!action && req.method === 'GET') {
     const email = verifySession(req);
@@ -73,21 +140,20 @@ async function handleAuth(req: Request, action: string | undefined, url: URL) {
   if (action === 'google' && req.method === 'POST') {
     const clientId = googleClientId();
     if (!clientId) throw new ApiError(500, 'Falta configurar GOOGLE_CLIENT_ID en las variables de Netlify.');
-    const body = await bounded(req, 16384);
+    if (authSecret().length < 16) throw new ApiError(500, 'Falta configurar AUTH_SECRET (mínimo 16 caracteres) en las variables de Netlify.');
+
+    const body = await bounded(req, 32768);
     let credential = '';
-    try { credential = JSON.parse(body.toString('utf8'))?.credential ?? ''; } catch { throw new ApiError(400, 'Solicitud no válida.'); }
+    try {
+      credential = JSON.parse(body.toString('utf8'))?.credential ?? '';
+    } catch {
+      throw new ApiError(400, 'Solicitud no válida.');
+    }
     if (!credential) throw new ApiError(400, 'No se recibió la credencial de Google.');
 
-    const verifyUrl = `[https://oauth2.googleapis.com/tokeninfo?id_token=$](https://oauth2.googleapis.com/tokeninfo?id_token=$){encodeURIComponent(credential)}`;
-    const googleRes = await fetch(verifyUrl, { signal: AbortSignal.timeout(10000) });
-    if (!googleRes.ok) throw new ApiError(401, 'Google no pudo validar la credencial. Intenta de nuevo.');
-    const info = await googleRes.json() as { aud?: string; email?: string; email_verified?: string | boolean };
-
-    if (info.aud !== clientId) throw new ApiError(401, 'El identificador de aplicación de Google no coincide.');
-    const email = (info.email || '').trim().toLowerCase();
-    const verified = info.email_verified === true || info.email_verified === 'true';
+    const { email, verified } = await verifyGoogleIdToken(credential, clientId);
     if (!verified || email !== allowedEmail()) {
-      throw new ApiError(403, `Acceso denegado. Esta plataforma es de uso exclusivo para ${allowedEmail()}.`);
+      throw new ApiError(403, `Acceso denegado (${email || 'cuenta no verificada'}). Esta plataforma es exclusiva para ${allowedEmail()}.`);
     }
 
     const token = signToken({ email, exp: Date.now() + sessionMaxAgeSeconds * 1000 });
@@ -114,10 +180,15 @@ async function bounded(req: Request, limit: number) {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > limit) { await reader.cancel(); throw new ApiError(413, 'La solicitud supera el tamaño permitido.'); }
+      if (length > limit) {
+        await reader.cancel();
+        throw new ApiError(413, 'La solicitud supera el tamaño permitido.');
+      }
       chunks.push(value);
     }
-  } finally { reader.releaseLock(); }
+  } finally {
+    reader.releaseLock();
+  }
   return Buffer.concat(chunks, length);
 }
 
@@ -140,8 +211,15 @@ function detail(row: typeof cases.$inferSelect) {
   if (record.reviewed && letterReviewIssue(row.client, record)) record.reviewed = false;
   const procedibilidad = caseProcedibilidad(row, record);
   return {
-    id: row.id, client: row.client, version: row.version, files: row.files.map(({ name }) => name),
-    record, analysis: row.analysis, deadlines: deadlines(record), procedibilidad, updatedAt: row.updatedAt,
+    id: row.id,
+    client: row.client,
+    version: row.version,
+    files: row.files.map(({ name }) => name),
+    record,
+    analysis: row.analysis,
+    deadlines: deadlines(record),
+    procedibilidad,
+    updatedAt: row.updatedAt,
   };
 }
 
@@ -151,9 +229,13 @@ async function listCases(url: URL) {
   const filter = search ? sql`(strpos(${cases.clientKey}, ${search}) > 0 or strpos(lower(${cases.record}->>'act'), ${search}) > 0)` : undefined;
   const [rows, [totals]] = await Promise.all([
     db.select({
-      id: cases.id, client: cases.client, updatedAt: cases.updatedAt,
-      act: sql<string>`${cases.record}->>'act'`, type: sql<string>`${cases.record}->>'type'`,
-      filed: sql<string>`${cases.record}->>'filed'`, reviewed: sql<string>`${cases.record}->>'reviewed'`,
+      id: cases.id,
+      client: cases.client,
+      updatedAt: cases.updatedAt,
+      act: sql<string>`${cases.record}->>'act'`,
+      type: sql<string>`${cases.record}->>'type'`,
+      filed: sql<string>`${cases.record}->>'filed'`,
+      reviewed: sql<string>`${cases.record}->>'reviewed'`,
       analyzed: sql<boolean>`${cases.analysis} is not null`,
     }).from(cases).where(filter).orderBy(desc(cases.updatedAt), desc(cases.id)).offset(offset).limit(51),
     db.select({
@@ -228,7 +310,9 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
   let active = true;
   return new Response(new ReadableStream({
     async start(controller) {
-      const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
+      const send = (event: unknown) => {
+        if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       send({ progress: 'Cargando los PDF del expediente…' });
       const heartbeat = setInterval(() => send({}), 8000);
       let facts: Parameters<typeof populateCase>[2] | undefined;
@@ -238,8 +322,13 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         const existingPost = (row.analysis as Record<string, unknown> | null)?.postResponse;
         const mergedAnalysis = analysis && existingPost ? { ...analysis, postResponse: existingPost } : analysis;
         const [updated] = await db.update(cases).set({
-          client, clientKey: clientKey(client), record, analysis: mergedAnalysis,
-          version: row.version + 1, updatedAt: new Date(), updatedBy: actor,
+          client,
+          clientKey: clientKey(client),
+          record,
+          analysis: mergedAnalysis,
+          version: row.version + 1,
+          updatedAt: new Date(),
+          updatedBy: actor,
         }).where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
         if (!updated) send({ error: 'El expediente cambió durante el análisis. Ábrelo de nuevo antes de reintentar.' });
         else send({ result: { ...detail(updated), analysisWarning: warning } });
@@ -255,7 +344,10 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         if (alternate) {
           const proposal = await generateAlternateLetter(row.analysis, files, (progress) => send({ progress }));
           const [updated] = await db.update(cases).set({
-            analysis: { ...row.analysis, ...proposal }, version: row.version + 1, updatedAt: new Date(), updatedBy: actor,
+            analysis: { ...row.analysis, ...proposal },
+            version: row.version + 1,
+            updatedAt: new Date(),
+            updatedBy: actor,
           }).where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
           if (!updated) send({ error: 'El expediente cambió durante la generación. Ábrelo de nuevo antes de reintentar.' });
           else send({ result: detail(updated) });
@@ -268,8 +360,11 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         console.error('Error en analysisStream:', error);
         const message = resolveAnalysisErrorMessage(error, alternate);
         if (facts && !row.analysis) {
-          try { await persist(facts, null, `Se guardaron los datos del PDF. ${message}`); }
-          catch { send({ error: message }); }
+          try {
+            await persist(facts, null, `Se guardaron los datos del PDF. ${message}`);
+          } catch {
+            send({ error: message });
+          }
         } else {
           send({ error: message });
         }
@@ -278,7 +373,9 @@ function analysisStream(row: typeof cases.$inferSelect, actor: string, alternate
         if (active) controller.close();
       }
     },
-    cancel() { active = false; },
+    cancel() {
+      active = false;
+    },
   }), { headers: { ...headers, 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
 }
 
@@ -287,18 +384,27 @@ function postResponseStream(row: typeof cases.$inferSelect, actor: string, submi
   let active = true;
   return new Response(new ReadableStream({
     async start(controller) {
-      const send = (event: unknown) => { if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); };
+      const send = (event: unknown) => {
+        if (active) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
       const heartbeat = setInterval(() => send({}), 8000);
       try {
         const record = { ...defaultRecord, ...row.record };
         const procedibilidadInfo = caseProcedibilidad(row, record, submittedDate);
         const postResponse = await analyzePostResponse({
-          analysis: row.analysis, record, submittedText, submittedDate, procedibilidadInfo,
+          analysis: row.analysis,
+          record,
+          submittedText,
+          submittedDate,
+          procedibilidadInfo,
         }, (progress) => send({ progress }));
 
         const nextAnalysis = { ...(row.analysis || {}), postResponse };
         const [updated] = await db.update(cases).set({
-          analysis: nextAnalysis, version: row.version + 1, updatedAt: new Date(), updatedBy: actor,
+          analysis: nextAnalysis,
+          version: row.version + 1,
+          updatedAt: new Date(),
+          updatedBy: actor,
         }).where(and(eq(cases.id, row.id), eq(cases.version, row.version))).returning();
 
         if (!updated) send({ error: 'El expediente cambió durante la evaluación. Vuelve a abrirlo antes de reintentar.' });
@@ -311,14 +417,20 @@ function postResponseStream(row: typeof cases.$inferSelect, actor: string, submi
         if (active) controller.close();
       }
     },
-    cancel() { active = false; },
+    cancel() {
+      active = false;
+    },
   }), { headers: { ...headers, 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
 }
 
 async function deleteCase(req: Request, id: string) {
   const payload = await bounded(req, 1024);
   let version;
-  try { version = JSON.parse(payload.toString('utf8'))?.version; } catch { throw new ApiError(400, 'JSON no válido.'); }
+  try {
+    version = JSON.parse(payload.toString('utf8'))?.version;
+  } catch {
+    throw new ApiError(400, 'JSON no válido.');
+  }
   if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) throw new ApiError(400, 'La versión del expediente no es válida.');
   const prefix = pdfPrefix(id);
   await db.transaction(async (transaction) => {
@@ -334,9 +446,11 @@ async function deleteCase(req: Request, id: string) {
 }
 
 export default async function handler(req: Request) {
+  let currentResource = '';
   try {
     const url = new URL(req.url);
     const [, api, resource, id, action, fileIndex, ...rest] = url.pathname.split('/');
+    currentResource = resource || '';
     if (api !== 'api' || rest.length) return json({ error: 'Ruta no encontrada.' }, 404);
 
     const origin = req.headers.get('origin');
@@ -362,7 +476,11 @@ export default async function handler(req: Request) {
         const pdfBytes = makeProcedibilidadPdf({ resultado });
         const slug = (resultado.proceso?.id || 'general').replace(/[^a-z0-9_-]/gi, '-');
         return new Response(new Uint8Array(pdfBytes), {
-          headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="Procedibilidad-Terminos-${slug}.pdf"` },
+          headers: {
+            ...headers,
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="Procedibilidad-Terminos-${slug}.pdf"`,
+          },
         });
       }
       return json({ error: 'Ruta no encontrada.' }, 404);
@@ -381,7 +499,11 @@ export default async function handler(req: Request) {
     if (!action && req.method === 'PATCH') {
       const payload = await bounded(req, 256 * 1024);
       let data;
-      try { data = JSON.parse(payload.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        data = JSON.parse(payload.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       const input = recordUpdate.safeParse(data);
       if (!input.success) throw new ApiError(400, input.error.issues[0]?.message ?? 'Revisa los datos del expediente.');
       const { record: manual, version } = input.data;
@@ -391,7 +513,10 @@ export default async function handler(req: Request) {
         if (issue) throw new ApiError(400, issue);
       }
       const [updated] = await db.update(cases).set({
-        record, version: version + 1, updatedAt: new Date(), updatedBy: actor,
+        record,
+        version: version + 1,
+        updatedAt: new Date(),
+        updatedBy: actor,
       }).where(and(eq(cases.id, id), eq(cases.version, version))).returning();
       if (!updated) throw new ApiError(409, 'Otra persona modificó el expediente. Vuelve a abrirlo para continuar.');
       return json(detail(updated));
@@ -402,7 +527,11 @@ export default async function handler(req: Request) {
       if (alternate && !row.analysis) throw new ApiError(409, 'Genera el dictamen antes de solicitar otra respuesta.');
       const data = await bounded(req, 1024);
       let input;
-      try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        input = JSON.parse(data.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       if (input?.confirmProcessing !== true) throw new ApiError(400, alternate ? 'Confirma el procesamiento de los PDF y del dictamen por IA.' : 'Confirma el procesamiento de los PDF por IA.');
       if (alternate && input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de generar otra propuesta.');
       return analysisStream(row, actor, alternate);
@@ -412,7 +541,11 @@ export default async function handler(req: Request) {
       if (!row.analysis) throw new ApiError(409, 'Analiza primero el acto principal antes de evaluar los escenarios post-respuesta.');
       const data = await bounded(req, 128 * 1024);
       let input;
-      try { input = JSON.parse(data.toString('utf8')); } catch { throw new ApiError(400, 'JSON no válido.'); }
+      try {
+        input = JSON.parse(data.toString('utf8'));
+      } catch {
+        throw new ApiError(400, 'JSON no válido.');
+      }
       if (input?.confirmProcessing !== true) throw new ApiError(400, 'Confirma el procesamiento por IA.');
       if (input.version !== row.version) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo para continuar.');
       const submittedText = String(input.submittedText || row.record?.body || row.analysis?.letter || '').trim();
@@ -427,12 +560,21 @@ export default async function handler(req: Request) {
       const pdfBytes = makeProcedibilidadPdf({
         resultado,
         caseContext: {
-          client: row.client, clientNit: record.clientNit, act: record.act,
-          type: record.type, office: record.office, filed: record.filed, radicado: record.radicado,
+          client: row.client,
+          clientNit: record.clientNit,
+          act: record.act,
+          type: record.type,
+          office: record.office,
+          filed: record.filed,
+          radicado: record.radicado,
         },
       });
       return new Response(new Uint8Array(pdfBytes), {
-        headers: { ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="Procedibilidad-Terminos-Expediente.pdf"' },
+        headers: {
+          ...headers,
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="Procedibilidad-Terminos-Expediente.pdf"',
+        },
       });
     }
 
@@ -469,7 +611,10 @@ export default async function handler(req: Request) {
           added.push({ key, name: file.name.slice(0, 180).replace(/[\u0000-\u001f\u007f]/g, '') });
         }
         const [updated] = await db.update(cases).set({
-          files: [...row.files, ...added], version: row.version + 1, updatedAt: new Date(), updatedBy: actor,
+          files: [...row.files, ...added],
+          version: row.version + 1,
+          updatedAt: new Date(),
+          updatedBy: actor,
         }).where(and(eq(cases.id, id), eq(cases.version, row.version))).returning();
         if (!updated) throw new ApiError(409, 'El expediente cambió. Vuelve a abrirlo antes de adjuntar más PDF.');
         return json(detail(updated));
@@ -498,6 +643,10 @@ export default async function handler(req: Request) {
   } catch (error) {
     console.error('Error en handler API:', error);
     if (error instanceof ApiError) return json({ error: error.message }, error.status);
+    if (currentResource === 'auth') {
+      const detailMsg = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 140) : 'fallo interno';
+      return json({ error: `No fue posible validar el inicio de sesión (${detailMsg}).` }, 500);
+    }
     return json({ error: 'No fue posible completar la operación. Intenta nuevamente.' }, 500);
   }
 }
